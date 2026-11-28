@@ -84,6 +84,8 @@ struct Session {
     name: String,
     email: Option<String>,
     picture: Option<String>,
+    /// The provider's ID token, handed back at sign-out as `id_token_hint`.
+    id_token: Option<String>,
     until: Instant,
 }
 
@@ -111,6 +113,9 @@ struct UserInfo {
     picture: Option<String>,
     #[serde(default)]
     groups: Vec<String>,
+    /// Not the provider's answer: the ID token of the same sign-in.
+    #[serde(skip)]
+    id_token: Option<String>,
 }
 
 /// The one claim read from the payload of an ID token.
@@ -366,6 +371,7 @@ impl SignIn {
                     name,
                     email: info.email,
                     picture: info.picture,
+                    id_token: info.id_token,
                     until: Instant::now() + SESSION_LIFE,
                 },
             );
@@ -398,6 +404,7 @@ impl SignIn {
 
     /// `/auth/logout`: forget the session here, and end it at the provider.
     pub async fn logout(&self, session: Option<String>) -> Response {
+        let mut id_token = None;
         if let Some(id) = session
             && let Some(session) = self
                 .sessions
@@ -406,6 +413,7 @@ impl SignIn {
                 .remove(&id)
         {
             tracing::info!(name = %session.name, "signed out");
+            id_token = session.id_token;
         }
         let home = self.settings.public_url.clone();
         let to = match self
@@ -415,10 +423,17 @@ impl SignIn {
         {
             Ok(Some(end)) => url::Url::parse(&end)
                 .map(|mut address| {
-                    address
-                        .query_pairs_mut()
-                        .append_pair("client_id", &self.settings.client_id)
-                        .append_pair("post_logout_redirect_uri", &home);
+                    let mut query = address.query_pairs_mut();
+                    query.append_pair("client_id", &self.settings.client_id);
+                    // A provider may send the browser back only with the
+                    // hint (OpenID Connect RP-Initiated Logout 1.0, 2):
+                    // without one, it asks the person and stays there.
+                    if let Some(hint) = &id_token {
+                        query
+                            .append_pair("id_token_hint", hint)
+                            .append_pair("post_logout_redirect_uri", &home);
+                    }
+                    drop(query);
                     address.to_string()
                 })
                 .unwrap_or(home),
@@ -472,6 +487,7 @@ impl SignIn {
         if info.picture.is_none() {
             info.picture = tokens.id_token.as_deref().and_then(picture_in_id_token);
         }
+        info.id_token = tokens.id_token;
         Ok(info)
     }
 }
@@ -631,6 +647,7 @@ mod tests {
             email: Some(email.to_owned()),
             picture: None,
             groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+            id_token: None,
         }
     }
 
@@ -768,6 +785,7 @@ mod tests {
                     name: "Ada Lovelace".to_owned(),
                     email: email.map(str::to_owned),
                     picture: picture.map(str::to_owned),
+                    id_token: None,
                     until: Instant::now() + *life,
                 },
             );
