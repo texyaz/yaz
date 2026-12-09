@@ -26,7 +26,7 @@ pub struct SystemEngine {
     ///
     /// A stable, bare name — this is what `id()` returns and what
     /// `EngineChoice::System` persists, regardless of which install (or
-    /// `PATH`) actually provides the binary. See [`Self::binary`].
+    /// `PATH`) actually provides the binary, which the private `binary` field holds.
     pub engine: String,
     /// Where artefacts are written, relative to the project root.
     pub build_dir: Utf8PathBuf,
