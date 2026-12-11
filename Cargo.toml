@@ -59,7 +59,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 camino = { version = "1", features = ["serde1"] }
 notify = "8"
 notify-debouncer-full = "0.7"
-walkdir = "2"
+walkdir = "3"
 # Reading the SyncTeX database, which engines write gzipped. `rust_backend`
 # rather than the zlib C library: ADR-0014 makes a dependency without a native
 # aarch64 path a blocker, and miniz_oxide is pure Rust with nothing to link.
@@ -72,7 +72,7 @@ url = { version = "2", features = ["serde"] }
 # That is what makes it satisfy ADR-0014 without ceremony: it builds natively on
 # aarch64 with no system package, and adds no runtime dependency to the
 # installer.
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
 sha2 = "0.11"
 # The Yjs document model in Rust, for the session host (ADR-0035). Pure Rust,
 # so it builds natively on aarch64 (ADR-0014). The page speaks the same wire
