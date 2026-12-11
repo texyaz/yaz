@@ -163,7 +163,7 @@ server can read, and do there what that user can. Each browser tab has its own
 project open, but yaz has no notion of whose project is whose, and the
 preferences and the recently opened list are shared. Sign-in decides who gets
 in, not what they see: for a project some of them must not read, run a second server
-as a user that cannot read it.
+as a user that cannot read it (see "Several spaces at one address" below).
 
 Folders are on the machine yaz runs on, so "Open" asks you to type the path.
 
@@ -176,6 +176,51 @@ folder cannot be opened you see the usual message and the page starts as it
 would have without the link. Following such a link changes the project of that
 tab only
 ([ADR-0034](../adr/0034-a-web-address-can-name-the-project)).
+
+### Several spaces at one address
+
+When some of the people must not see what others work on, each group gets a
+server of its own, and one more `yaz-web` stands before them as the door:
+
+```sh
+# One server per space, without sign-in, each seeing only its own folders
+# and reachable from the door only:
+yaz-web --dist apps/desktop/dist-web --listen 127.0.0.1:4181 --share   # as a user that sees /work/paper
+yaz-web --dist apps/desktop/dist-web --listen 127.0.0.1:4182           # as a user that sees /work/thesis
+
+# The door: it signs people in and passes each on to their spaces.
+YAZ_WEB_OIDC_SECRET=... yaz-web --spaces spaces.toml \
+    --allow-host yaz.example.org \
+    --oidc-issuer https://sso.example.org/realms/company \
+    --oidc-client-id yaz --public-url https://yaz.example.org
+```
+
+```toml
+# spaces.toml
+[[space]]
+name = "paper"                        # https://yaz.example.org/paper/
+upstream = "http://127.0.0.1:4181"
+roots = ["/work/paper"]               # the folders it sees
+allow = ["writers", "ada@example.org"]
+
+[[space]]
+name = "thesis"
+upstream = "http://127.0.0.1:4182"
+roots = ["/work/thesis"]
+allow = ["ada@example.org"]
+```
+
+A person sees only the spaces whose `allow` names them; any other answers
+"not found". Somebody with one space lands in it, somebody with several
+chooses, and a link such as `/?project=%2Fwork%2Fthesis` opens in the space
+whose `roots` hold the folder.
+
+The door keeps people out of each other's spaces; it does not build the walls.
+Give each space's server a user or a container that cannot read the others'
+folders, and a port nobody but the door can reach: that server asks nobody who
+they are. With containers, put the door and the spaces on one network and
+publish only the door's port
+([ADR-0036](../adr/0036-one-address-serves-several-walled-spaces)).
 
 ### Writing together
 

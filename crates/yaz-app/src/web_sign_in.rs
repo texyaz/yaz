@@ -41,7 +41,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 /// The cookie that names a session.
-const SESSION: &str = "yaz_session";
+pub(super) const SESSION: &str = "yaz_session";
 /// The cookie that names a sign-in under way.
 const FLOW: &str = "yaz_sign_in";
 /// How long a session lasts. A working day; the provider's own session
@@ -84,6 +84,10 @@ struct Session {
     name: String,
     email: Option<String>,
     picture: Option<String>,
+    /// The provider's user name and groups: what `--allow` and a space's
+    /// `allow` are matched against, besides the e-mail address.
+    user: Option<String>,
+    groups: Vec<String>,
     until: Instant,
 }
 
@@ -260,6 +264,44 @@ impl SignIn {
         sessions.contains_key(&id)
     }
 
+    /// A session as a sign-in would have made it, for a test that needs
+    /// somebody to be signed in.
+    #[cfg(test)]
+    pub(super) fn sign_in_for_tests(
+        &self,
+        id: &str,
+        email: Option<&str>,
+        groups: &[&str],
+        life: Duration,
+    ) {
+        self.sessions.lock().expect("sessions").insert(
+            id.to_owned(),
+            Session {
+                name: id.to_owned(),
+                email: email.map(str::to_owned),
+                picture: None,
+                user: None,
+                groups: groups.iter().map(|group| (*group).to_owned()).collect(),
+                until: Instant::now() + life,
+            },
+        );
+    }
+
+    /// Whether a session is still good and its person is one of `allow`: for a
+    /// server that lets different people into different parts (ADR-0036).
+    pub fn is_among(&self, id: &str, allow: &[String]) -> bool {
+        let mut sessions = self.sessions.lock().expect("the sessions are not poisoned");
+        sessions.retain(|_, session| session.until > Instant::now());
+        sessions.get(id).is_some_and(|session| {
+            allowed(
+                allow,
+                session.email.as_deref(),
+                session.user.as_deref(),
+                &session.groups,
+            )
+        })
+    }
+
     /// Whether a session is still good, by its id: for something that outlives
     /// the request it came in with, such as an open WebSocket.
     pub fn still_signed_in(&self, id: &str) -> bool {
@@ -344,7 +386,12 @@ impl SignIn {
             .or_else(|| info.preferred_username.clone())
             .or_else(|| info.email.clone())
             .unwrap_or_else(|| "somebody".to_owned());
-        if !allowed(&self.settings.allow, &info) {
+        if !allowed(
+            &self.settings.allow,
+            info.email.as_deref(),
+            info.preferred_username.as_deref(),
+            &info.groups,
+        ) {
             tracing::warn!(%name, "refused a sign-in by somebody this server was not started for");
             return (
                 StatusCode::FORBIDDEN,
@@ -366,6 +413,8 @@ impl SignIn {
                     name,
                     email: info.email,
                     picture: info.picture,
+                    user: info.preferred_username,
+                    groups: info.groups,
                     until: Instant::now() + SESSION_LIFE,
                 },
             );
@@ -478,16 +527,14 @@ impl SignIn {
 
 /// Whether the person is one of those the server was started for: by e-mail
 /// address, by user name, or by a group the provider says they are in.
-fn allowed(allow: &[String], info: &UserInfo) -> bool {
+fn allowed(allow: &[String], email: Option<&str>, user: Option<&str>, groups: &[String]) -> bool {
     let has = |value: &str| {
         let value = value.trim_start_matches('/');
         allow
             .iter()
             .any(|wanted| wanted.eq_ignore_ascii_case(value))
     };
-    info.email.as_deref().is_some_and(has)
-        || info.preferred_username.as_deref().is_some_and(has)
-        || info.groups.iter().any(|group| has(group))
+    email.is_some_and(has) || user.is_some_and(has) || groups.iter().any(|group| has(group))
 }
 
 /// The `picture` in the payload of an ID token (`header.payload.signature`).
@@ -634,6 +681,16 @@ mod tests {
         }
     }
 
+    /// `allowed`, asked about what the provider said of a person.
+    fn lets_in(allow: &[String], info: &UserInfo) -> bool {
+        allowed(
+            allow,
+            info.email.as_deref(),
+            info.preferred_username.as_deref(),
+            &info.groups,
+        )
+    }
+
     #[test]
     fn base64_for_urls_has_no_padding() {
         // RFC 4648 §10, with the padding left off.
@@ -648,12 +705,12 @@ mod tests {
     #[test]
     fn a_person_is_let_in_by_address_name_or_group() {
         let allow = ["Ada@Example.org".to_owned(), "writers".to_owned()];
-        assert!(allowed(&allow, &person("ada@example.org", "ada", &[])));
-        assert!(allowed(
+        assert!(lets_in(&allow, &person("ada@example.org", "ada", &[])));
+        assert!(lets_in(
             &allow,
             &person("eve@example.org", "eve", &["/writers"])
         ));
-        assert!(!allowed(
+        assert!(!lets_in(
             &allow,
             &person("eve@example.org", "eve", &["readers"])
         ));
@@ -661,7 +718,7 @@ mod tests {
 
     #[test]
     fn nobody_is_let_in_by_an_empty_list() {
-        assert!(!allowed(
+        assert!(!lets_in(
             &[],
             &person("ada@example.org", "ada", &["writers"])
         ));
@@ -768,6 +825,8 @@ mod tests {
                     name: "Ada Lovelace".to_owned(),
                     email: email.map(str::to_owned),
                     picture: picture.map(str::to_owned),
+                    user: None,
+                    groups: vec!["writers".to_owned()],
                     until: Instant::now() + *life,
                 },
             );

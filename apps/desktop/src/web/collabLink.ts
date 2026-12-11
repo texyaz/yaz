@@ -6,12 +6,13 @@
  * browser adds are what let it in, and the connection ends at this server.
  */
 import type { Link } from "../lib/collab/link";
+import { at } from "./base";
 
 /** Open the link for a project. */
 export function openLink(root: string): Link {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(
-    `${scheme}://${location.host}/api/collab/link?root=${encodeURIComponent(root)}`,
+    `${scheme}://${location.host}${at("api/collab/link")}?root=${encodeURIComponent(root)}`,
   );
   socket.binaryType = "arraybuffer";
 

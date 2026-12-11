@@ -27,7 +27,9 @@ use yaz_collab::{Host, LINK_PROTOCOL};
 use super::Shared;
 
 /// The largest message either way: a whole project's text in one update.
-const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+pub(super) const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+
+pub(super) use close::SIGNED_OUT;
 
 /// WebSocket close codes the page tells apart.
 mod close {
@@ -42,13 +44,13 @@ mod close {
 /// How often an open link asks whether its sign-in is still good. A request
 /// is checked when it arrives; a link stays open for hours, and would
 /// otherwise outlive the session that let it in (ADR-0033, ADR-0035).
-const RECHECK: Duration = Duration::from_secs(300);
+pub(super) const RECHECK: Duration = Duration::from_secs(300);
 
 /// Whether the request's `Origin` is the host it was sent to.
 ///
 /// A browser sends `Origin` on every WebSocket handshake and a page cannot
 /// change it. Missing, `null`, or another host: refused.
-fn same_origin(headers: &HeaderMap) -> bool {
+pub(super) fn same_origin(headers: &HeaderMap) -> bool {
     let value = |name| headers.get(name).and_then(|value| value.to_str().ok());
     let (Some(origin), Some(host)) = (value(header::ORIGIN), value(header::HOST)) else {
         return false;
