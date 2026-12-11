@@ -54,8 +54,13 @@ const hostModules = {
   ),
 };
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ mode, command }) => ({
   plugins: [svelte()],
+
+  // A web build names its own files relative to the page, so the same build
+  // is served at the root of an address and, behind the door to several
+  // spaces, under `/<space>/` (ADR-0036). The dev server stays at the root.
+  ...(mode === "web" && command === "build" ? { base: "./" } : {}),
 
   resolve: {
     /*

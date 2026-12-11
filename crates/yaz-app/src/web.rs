@@ -35,6 +35,11 @@
 //! asks `GET /auth/me` who is signed in, to say so and to offer to sign out;
 //! without sign-in that answers 204.
 //!
+//! Started with `--spaces` it opens no project at all: it is then the door to
+//! several servers that must not see each other's folders, and passes each
+//! person on to those they are for ([ADR-0036], [`spaces`]).
+//!
+//! [ADR-0036]: https://github.com/texyaz/yaz/blob/main/docs/adr/0036-one-address-serves-several-walled-spaces.md
 //! [ADR-0033]: https://github.com/texyaz/yaz/blob/main/docs/adr/0033-the-web-server-can-ask-who-is-there.md
 //! [ADR-0030]: https://github.com/texyaz/yaz/blob/main/docs/adr/0030-a-web-server-hosts-the-same-commands.md
 
@@ -45,6 +50,8 @@
 mod collab;
 #[path = "web_sign_in.rs"]
 mod sign_in;
+#[path = "web_spaces.rs"]
+mod spaces;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -83,6 +90,8 @@ struct Options {
     sign_in: Option<sign_in::Settings>,
     /// Whether the projects this server opens are shared sessions (ADR-0035).
     share: bool,
+    /// Set when this server is the door to several others (ADR-0036).
+    spaces: Option<Vec<spaces::Space>>,
 }
 
 const USAGE: &str = "\
@@ -93,6 +102,8 @@ USAGE:
             [--zotero <HOST[:PORT]>] [--share]
             [--oidc-issuer <URL> --oidc-client-id <ID> --public-url <URL>
              --allow <WHO>...]
+    yaz-web --spaces <FILE> [--listen <ADDR:PORT>] [--allow-host <NAME>]...
+            --oidc-issuer <URL> --oidc-client-id <ID> --public-url <URL>
 
 OPTIONS:
     --dist <DIR>          The frontend built with `pnpm web:build:server`
@@ -127,6 +138,24 @@ variable YAZ_WEB_OIDC_SECRET):
     --allow <WHO>         Who may sign in: an e-mail address, a user name or a
                           group the provider reports. Repeatable.
 
+SPACES (one address for several servers that must not see each other's
+folders; needs sign-in, and takes neither --dist nor --allow):
+    --spaces <FILE>       This server opens no project itself. It asks who is
+                          there and passes each request for /<name>/... on to
+                          the yaz-web of that space, if the person is one the
+                          space is for. The file lists them:
+
+                              [[space]]
+                              name = \"paper\"
+                              upstream = \"http://127.0.0.1:4181\"
+                              roots = [\"/work/paper\"]
+                              allow = [\"writers\", \"ada@example.org\"]
+
+                          `roots` are the folders the space sees, so that
+                          /?project=<path> finds its space. Start each space's
+                          yaz-web without sign-in, where only this server can
+                          reach it, and with only its own folders in view.
+
 The page shows who is signed in (name, e-mail address and, if the provider
 has an https `picture` for them, the picture, which the browser loads itself)
 with a menu to sign out.
@@ -147,6 +176,7 @@ impl Options {
         let mut public_url = None;
         let mut allow = Vec::new();
         let mut share = false;
+        let mut spaces = None;
 
         while let Some(argument) = arguments.next() {
             let mut value = || {
@@ -173,6 +203,7 @@ impl Options {
                 "--oidc-client-id" => client_id = Some(value()?),
                 "--public-url" => public_url = Some(value()?),
                 "--allow" => allow.push(value()?),
+                "--spaces" => spaces = Some(spaces::read(&PathBuf::from(value()?))?),
                 "-h" | "--help" => {
                     println!("{USAGE}");
                     std::process::exit(0);
@@ -181,8 +212,27 @@ impl Options {
             }
         }
 
-        let dist = dist.with_context(|| format!("--dist is required\n\n{USAGE}"))?;
-        if !dist.join("index.html").is_file() {
+        if let Some(spaces) = &spaces {
+            if dist.is_some() || !allow.is_empty() || share || zotero.is_some() {
+                bail!(
+                    "--spaces passes requests on and opens no project itself: --dist, --allow, \
+                     --share and --zotero belong to the servers of the spaces\n\n{USAGE}"
+                );
+            }
+            if issuer.is_none() {
+                bail!(
+                    "--spaces needs sign-in: it is by who somebody is that a space is theirs\n\n{USAGE}"
+                );
+            }
+            // Who may sign in at all: everybody some space is for.
+            allow = spaces::everybody(spaces);
+        }
+        let dist = match dist {
+            Some(dist) => dist,
+            None if spaces.is_some() => PathBuf::new(),
+            None => bail!("--dist is required\n\n{USAGE}"),
+        };
+        if spaces.is_none() && !dist.join("index.html").is_file() {
             bail!(
                 "{} has no index.html — build the frontend with `pnpm web:build:server`",
                 dist.display()
@@ -221,6 +271,7 @@ impl Options {
             zotero,
             sign_in,
             share,
+            spaces,
         })
     }
 }
@@ -242,7 +293,11 @@ async fn main() -> anyhow::Result<()> {
     let clock = yaz_app::StartupClock::now();
     yaz_app::start_logging("web");
 
-    let options = Options::parse(std::env::args().skip(1))?;
+    let mut options = Options::parse(std::env::args().skip(1))?;
+
+    if let Some(spaces) = options.spaces.take() {
+        return serve_spaces(spaces, options).await;
+    }
 
     // One runtime, not two: without this Tauri starts its own, and an async
     // command would run on a different executor from the server that awaits it.
@@ -305,6 +360,30 @@ async fn main() -> anyhow::Result<()> {
     // were reading.
     drop(app);
     Ok(())
+}
+
+/// Be the door to several servers instead of one yaz (ADR-0036).
+async fn serve_spaces(spaces: Vec<spaces::Space>, options: Options) -> anyhow::Result<()> {
+    let sign_in = options
+        .sign_in
+        .map(sign_in::SignIn::new)
+        .transpose()?
+        .context("--spaces needs sign-in")?;
+    for space in &spaces {
+        tracing::info!(name = %space.name, upstream = %space.upstream, "a space");
+    }
+    tracing::info!(issuer = %sign_in.issuer(), "asking an identity provider who is there");
+    let door = Arc::new(spaces::Door::new(spaces, sign_in, options.hosts)?);
+    let listener = tokio::net::TcpListener::bind(options.listen)
+        .await
+        .with_context(|| format!("could not listen on {}", options.listen))?;
+    tracing::info!(url = %format!("http://{}", options.listen), "yaz web server ready, as the door to its spaces");
+    axum::serve(listener, spaces::router(door))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .context("the server stopped")
 }
 
 /// Every route of the server, with the checks every request goes through.
@@ -447,7 +526,12 @@ async fn sign_in_step(
     let Some(sign_in) = &shared.sign_in else {
         return without_sign_in(&step);
     };
-    match step.as_str() {
+    answer_step(sign_in, &step, request).await
+}
+
+/// One step of the sign-in, on a server that has one.
+async fn answer_step(sign_in: &sign_in::SignIn, step: &str, request: Request) -> Response {
+    match step {
         "me" => sign_in.me(sign_in::session_of(&request)),
         "login" => {
             let wanted = sign_in::wanted(&request);

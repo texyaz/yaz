@@ -8,6 +8,8 @@
  * results have the same shape, and a failure rejects with the same value.
  */
 
+import { at } from "./base";
+
 /** The header the server requires, which another origin cannot send unasked. */
 const MARKER = { "x-yaz-web": "1" };
 
@@ -15,11 +17,14 @@ export async function invoke<T>(
   command: string,
   args: Record<string, unknown> = {},
 ): Promise<T> {
-  const response = await fetch(`/api/invoke/${encodeURIComponent(command)}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...MARKER },
-    body: JSON.stringify(args),
-  });
+  const response = await fetch(
+    at(`api/invoke/${encodeURIComponent(command)}`),
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", ...MARKER },
+      body: JSON.stringify(args),
+    },
+  );
 
   if (response.status === 401) {
     // A server that asks who is there (ADR-0033), and a session that ended:
@@ -45,7 +50,7 @@ export async function invoke<T>(
 
 /** What the server says about the machine it runs on. */
 export async function serverInfo(): Promise<{ home: string }> {
-  const response = await fetch("/api/web/info", { headers: MARKER });
+  const response = await fetch(at("api/web/info"), { headers: MARKER });
   if (!response.ok) throw `${response.status} ${await response.text()}`;
   return (await response.json()) as { home: string };
 }

@@ -61,3 +61,4 @@ decision we later reversed is more valuable than a tidy directory.
 | [0033](0033-the-web-server-can-ask-who-is-there.md)             | The web server can ask an identity provider who is there              | Proposed |
 | [0034](0034-a-web-address-can-name-the-project.md)              | A web address can name the project to open                            | Proposed |
 | [0035](0035-whoever-owns-the-folder-hosts-the-session.md)       | Whoever owns the folder hosts the session                             | Proposed |
+| [0036](0036-one-address-serves-several-walled-spaces.md)        | One address serves several walled spaces                              | Proposed |
