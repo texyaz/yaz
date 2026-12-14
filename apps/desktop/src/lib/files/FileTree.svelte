@@ -22,6 +22,7 @@
 <script lang="ts">
   import { t } from "../i18n";
   import type { FileKind, Node } from "./tree";
+  import { carriesFiles } from "./upload";
 
   interface Props {
     /** The rows to draw, already flattened and filtered. */
@@ -47,6 +48,12 @@
      * colour slot and the name of each.
      */
     presence?: ReadonlyMap<string, readonly Present[]> | undefined;
+    /**
+     * Files dropped from outside the page: on a row (into that folder, or
+     * beside that file) or on the space below the rows (the root) — the same
+     * targets a right-click has.
+     */
+    ondropfiles?: ((node: Node | null, files: File[]) => void) | undefined;
   }
 
   /** Somebody else with their caret in a file. */
@@ -64,7 +71,31 @@
     onopen,
     oncontext,
     presence,
+    ondropfiles,
   }: Props = $props();
+
+  /**
+   * Where a drag of files would land: a row's path, `""` for the space below
+   * the rows, `null` when nothing is being dragged over the list.
+   */
+  let dropTarget = $state<string | null>(null);
+
+  function dragOver(event: DragEvent, node: Node | null) {
+    if (!ondropfiles || !carriesFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    dropTarget = node?.path ?? "";
+  }
+
+  function drop(event: DragEvent, node: Node | null) {
+    if (!ondropfiles || !carriesFiles(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dropTarget = null;
+    const files = [...(event.dataTransfer?.files ?? [])];
+    if (files.length > 0) ondropfiles(node, files);
+  }
 
   /**
    * Who is in a row: in the file, or anywhere under a folder that is closed.
@@ -117,6 +148,15 @@
      svelte-ignore a11y_no_noninteractive_element_interactions -->
 <ul
   class="tree"
+  class:drop={dropTarget === ""}
+  ondragover={(event) => dragOver(event, null)}
+  ondragleave={(event) => {
+    // Only when the drag leaves the list, not when it crosses into a row.
+    if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as globalThis.Node | null)) {
+      dropTarget = null;
+    }
+  }}
+  ondrop={(event) => drop(event, null)}
   oncontextmenu={(event) => {
     if (!oncontext) return;
     event.preventDefault();
@@ -131,6 +171,9 @@
         class:active={node.type === "file" && node.path === current}
         class:entry={node.type === "file" && node.isEntry}
         class:muted={node.hidden || (dimBuild && node.type === "file" && node.kind === "build")}
+        class:drop={dropTarget === node.path}
+        ondragover={(event) => dragOver(event, node)}
+        ondrop={(event) => drop(event, node)}
         style:padding-inline-start="calc(var(--yaz-space-2) + {node.depth} * 0.75rem)"
         aria-expanded={node.type === "folder" ? open.has(node.path) : undefined}
         aria-label={describe(node)}
@@ -212,6 +255,13 @@
   .row:hover {
     background: var(--yaz-bg-hover);
     color: var(--yaz-text-primary);
+  }
+
+  /* Where dropped files would go. */
+  .row.drop,
+  .tree.drop {
+    outline: 1px dashed var(--yaz-accent);
+    outline-offset: -1px;
   }
 
   .row.active {

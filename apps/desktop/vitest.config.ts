@@ -27,6 +27,10 @@ export default defineConfig({
         "./src/lib/collab/noLink.ts",
         import.meta.url,
       ).pathname,
+      "@yaz-host/download": new URL("./src/lib/download.ts", import.meta.url)
+        .pathname,
+      "@yaz-host/keys": new URL("./src/lib/keys/hostKeys.ts", import.meta.url)
+        .pathname,
       // The same loan the application makes at build time, for the same
       // reason: a bundled plugin's own directory has no `node_modules`, and a
       // test that exercises the plugin's source has to resolve what the

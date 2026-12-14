@@ -363,6 +363,37 @@ pub struct ProjectSettings {
     /// that it round trips.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub plugins: std::collections::BTreeMap<String, toml::Value>,
+
+    /// What the document is, for when its LaTeX does not say: a fallback
+    /// another program (a team's paper service) may keep current without
+    /// rewriting anybody's `\title`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<DocumentMetadata>,
+
+    /// Every other top-level key, kept as it was.
+    ///
+    /// `yaz.toml` is hand-editable and other tools write into it. A save that
+    /// dropped what this version does not know would destroy their data the
+    /// first time somebody moved a pane.
+    #[serde(flatten)]
+    pub other: std::collections::BTreeMap<String, toml::Value>,
+}
+
+/// `[document]` in `yaz.toml`: title, authors, date and language.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentMetadata {
+    /// The title, as plain text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The authors, in order, as plain names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
+    /// The date, as it is to be printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// The language, as babel names it (`english`, `ngerman`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 impl ProjectSettings {
@@ -405,6 +436,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn document_and_unknown_keys_survive_a_save() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = camino::Utf8Path::from_path(dir.path()).expect("utf-8");
+        std::fs::write(
+            root.join(ProjectSettings::FILE_NAME),
+            "entry = \"main.tex\"\nsomething = 3\n\n[document]\ntitle = \"T\"\nauthors = [\"A B\", \"C D\"]\nlanguage = \"english\"\n\n[paper]\nid = \"x\"\n",
+        )
+        .expect("write");
+        let mut settings = ProjectSettings::load(root).expect("load");
+        assert_eq!(
+            settings.document.as_ref().map(|d| d.authors.clone()),
+            Some(vec!["A B".to_owned(), "C D".to_owned()])
+        );
+        settings.workspace = Some("{}".to_owned());
+        settings.save(root).expect("save");
+        let again = ProjectSettings::load(root).expect("load again");
+        assert_eq!(again.document, settings.document);
+        assert_eq!(again.other.get("something"), Some(&toml::Value::Integer(3)));
+        assert!(again.other.get("paper").is_some_and(toml::Value::is_table));
+        assert_eq!(again.workspace.as_deref(), Some("{}"));
+    }
+
+    #[test]
     fn engine_ids_round_trip() {
         for choice in [
             EngineChoice::Tectonic,
@@ -439,6 +493,8 @@ mod tests {
             // paper is linked to, say. Empty here because the round trip is
             // what is being checked, and it is checked on its own below.
             plugins: std::collections::BTreeMap::new(),
+            document: None,
+            other: std::collections::BTreeMap::new(),
         };
         let text = toml::to_string_pretty(&settings).expect("serialises");
         // The flat form is what makes the file pleasant to hand-edit.

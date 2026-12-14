@@ -48,6 +48,8 @@
 
 #[path = "web_collab.rs"]
 mod collab;
+#[path = "web_events.rs"]
+mod events;
 #[path = "web_sign_in.rs"]
 mod sign_in;
 #[path = "web_spaces.rs"]
@@ -286,6 +288,8 @@ struct Shared {
     /// The session host: shares nothing unless the server was started with
     /// `--share`.
     collab: yaz_collab::Host,
+    /// The pages listening for what Rust emits (ADR-0041).
+    events: events::Events,
 }
 
 #[tokio::main]
@@ -306,6 +310,9 @@ async fn main() -> anyhow::Result<()> {
     let app = yaz_app::install(tauri::test::mock_builder(), clock)
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .context("could not build the command handler")?;
+    // Links to Zotero and readers open in the person's browser: this machine
+    // is the server, and opening them here would show them to nobody.
+    yaz_app::open_links_in_browser(&app);
     if let Some(endpoint) = options.zotero {
         tracing::info!(%endpoint, "reading Zotero from another machine");
         yaz_app::use_remote_zotero(&app, endpoint);
@@ -322,6 +329,9 @@ async fn main() -> anyhow::Result<()> {
     let webview = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
         .build()
         .context("could not create the handler's webview")?;
+    // What Rust emits goes to a page over `/api/events` (ADR-0041).
+    let events = events::Events::default();
+    events.forward(&app);
 
     let sign_in = options.sign_in.map(sign_in::SignIn::new).transpose()?;
     let asks = sign_in.as_ref().map(|sign_in| sign_in.issuer().to_owned());
@@ -330,6 +340,7 @@ async fn main() -> anyhow::Result<()> {
         hosts: options.hosts,
         sign_in,
         collab,
+        events,
     });
 
     let router = router(shared, &options.dist);
@@ -392,6 +403,7 @@ fn router(shared: Arc<Shared>, dist: &std::path::Path) -> Router {
     let api = Router::new()
         .route("/invoke/{command}", post(invoke))
         .route("/web/info", get(info))
+        .route("/events", get(events::stream))
         .layer(middleware::from_fn(require_marker))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         // After the layers above, so that it is not behind the marker header:
@@ -582,24 +594,41 @@ async fn info() -> axum::Json<Value> {
     axum::Json(json!({ "home": home }))
 }
 
+/// The headers a raw-bodied command reads its arguments from: those named
+/// `yaz-…`, and no other, so that a command never sees the browser's cookies.
+fn arguments_in(headers: &HeaderMap) -> HeaderMap {
+    headers
+        .iter()
+        .filter(|(name, _)| name.as_str().starts_with("yaz-"))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// Whether a request carries bytes rather than JSON arguments.
+fn is_raw(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("application/octet-stream"))
+}
+
 /// Run one command and answer with what it returned.
+///
+/// The arguments are a JSON body, or — for a command that takes bytes, such
+/// as writing a picture into the project — the bytes as the body and the
+/// rest in `yaz-…` headers, exactly as the desktop's IPC carries them.
 async fn invoke(
     State(shared): State<Arc<Shared>>,
     Path(command): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let arguments: Value = if body.is_empty() {
-        json!({})
+    let (body, headers) = if is_raw(&headers) {
+        (InvokeBody::Raw(body.to_vec()), arguments_in(&headers))
     } else {
-        match serde_json::from_slice(&body) {
-            Ok(arguments) => arguments,
-            Err(error) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    format!("arguments are not JSON: {error}"),
-                )
-                    .into_response();
-            }
+        match json_arguments(&body) {
+            Ok(arguments) => (InvokeBody::Json(arguments), HeaderMap::default()),
+            Err(refused) => return refused,
         }
     };
 
@@ -610,11 +639,31 @@ async fn invoke(
         // The application's own origin, so the command is treated as coming
         // from the application's own window and not from a remote page.
         url: "tauri://localhost".parse().expect("a constant URL"),
-        body: InvokeBody::Json(arguments),
-        headers: HeaderMap::default(),
+        body,
+        headers,
         invoke_key: INVOKE_KEY.to_owned(),
     };
+    answer(&shared, request).await
+}
 
+/// The arguments of a command sent as JSON.
+#[allow(clippy::result_large_err)]
+fn json_arguments(body: &Bytes) -> Result<Value, Response> {
+    if body.is_empty() {
+        Ok(json!({}))
+    } else {
+        serde_json::from_slice(body).map_err(|error| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("arguments are not JSON: {error}"),
+            )
+                .into_response()
+        })
+    }
+}
+
+/// Hand a request to the command handler and answer with what it returned.
+async fn answer(shared: &Shared, request: InvokeRequest) -> Response {
     // Blocking: the helper waits on a channel for the command's answer, and a
     // synchronous command (a compile, say) runs for as long as it runs.
     let webview = shared.webview.clone();
@@ -735,11 +784,14 @@ mod collab_tests {
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
             .build()
             .unwrap();
+        let events = events::Events::default();
+        events.forward(&app);
         let shared = Arc::new(Shared {
             webview,
             hosts: vec!["127.0.0.1".to_owned(), "localhost".to_owned()],
             sign_in,
             collab,
+            events,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -1034,5 +1086,229 @@ mod collab_tests {
                 other => panic!("the link was not closed: {:?}", other.map(|_| ())),
             }
         }
+    }
+
+    // ---- bytes, archives and events, over the same routes ------------------
+
+    /// Call a command that takes bytes, as the page's `fetch` does.
+    async fn invoke_raw(
+        server: &Server,
+        command: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> reqwest::Response {
+        let mut request = reqwest::Client::new()
+            .post(format!("http://{}/api/invoke/{command}", server.address))
+            .header(MARKER, "1")
+            .header("content-type", "application/octet-stream")
+            .body(body);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.send().await.unwrap()
+    }
+
+    fn encoded(text: &str) -> String {
+        url::form_urlencoded::byte_serialize(text.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20")
+    }
+
+    #[tokio::test]
+    async fn bytes_go_into_the_project_as_bytes_and_come_back_as_bytes() {
+        let server = serve(false, None).await;
+        let root = encoded(server.project.path().to_str().unwrap());
+        let picture = vec![0u8, 1, 2, 255, 254];
+        let response = invoke_raw(
+            &server,
+            "write_project_bytes",
+            &[
+                ("yaz-root", &root),
+                ("yaz-path", &encoded("images/a cat.png")),
+            ],
+            picture.clone(),
+        )
+        .await;
+        // The folder does not exist yet: resolving inside the root needs it.
+        assert_eq!(response.status(), 422);
+
+        std::fs::create_dir(server.project.path().join("images")).unwrap();
+        let response = invoke_raw(
+            &server,
+            "write_project_bytes",
+            &[
+                ("yaz-root", &root),
+                ("yaz-path", &encoded("images/a cat.png")),
+            ],
+            picture.clone(),
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            std::fs::read(server.project.path().join("images/a cat.png")).unwrap(),
+            picture
+        );
+
+        let response = reqwest::Client::new()
+            .post(format!(
+                "http://{}/api/invoke/read_project_bytes",
+                server.address
+            ))
+            .header(MARKER, "1")
+            .json(&json!({
+                "root": server.project.path().to_str().unwrap(),
+                "relativePath": "images/a cat.png",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/octet-stream"
+        );
+        assert_eq!(response.bytes().await.unwrap().to_vec(), picture);
+    }
+
+    #[tokio::test]
+    async fn bytes_cannot_be_written_outside_the_project() {
+        let server = serve(false, None).await;
+        let root = encoded(server.project.path().to_str().unwrap());
+        for path in [
+            "../escaped.txt",
+            "../../escaped.txt",
+            "/tmp/escaped.txt",
+            "..",
+        ] {
+            let response = invoke_raw(
+                &server,
+                "write_project_bytes",
+                &[("yaz-root", &root), ("yaz-path", &encoded(path))],
+                b"no".to_vec(),
+            )
+            .await;
+            assert_eq!(response.status(), 422, "{path}");
+        }
+        assert!(
+            !server
+                .project
+                .path()
+                .parent()
+                .unwrap()
+                .join("escaped.txt")
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn bytes_without_the_marker_are_refused() {
+        let server = serve(false, None).await;
+        let response = reqwest::Client::new()
+            .post(format!(
+                "http://{}/api/invoke/write_project_bytes",
+                server.address
+            ))
+            .header("content-type", "application/octet-stream")
+            .body(b"no".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403);
+    }
+
+    #[tokio::test]
+    async fn the_project_comes_as_one_zip() {
+        let server = serve(false, None).await;
+        std::fs::create_dir(server.project.path().join("build")).unwrap();
+        std::fs::write(server.project.path().join("build/main.pdf"), "%PDF").unwrap();
+        let (status, _) = invoke(&server, "project_archive", json!({})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let response = reqwest::Client::new()
+            .post(format!(
+                "http://{}/api/invoke/project_archive",
+                server.address
+            ))
+            .header(MARKER, "1")
+            .json(&json!({"root": server.project.path().to_str().unwrap()}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let bytes = response.bytes().await.unwrap().to_vec();
+        assert_eq!(&bytes[..2], b"PK");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("main.tex"));
+        assert!(!text.contains("main.pdf"));
+    }
+
+    /// Read from an event stream until a frame with data arrives.
+    async fn next_event(response: &mut reqwest::Response) -> Value {
+        let mut seen = String::new();
+        loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(5), response.chunk())
+                .await
+                .expect("an event in time")
+                .unwrap()
+                .expect("the stream is open");
+            seen.push_str(&String::from_utf8_lossy(&chunk));
+            if let Some(line) = seen.lines().find_map(|line| line.strip_prefix("data: ")) {
+                return serde_json::from_str(line).unwrap();
+            }
+        }
+    }
+
+    async fn open_events(server: &Server) -> reqwest::Response {
+        let mut response = reqwest::Client::new()
+            .get(format!("http://{}/api/events", server.address))
+            .header(MARKER, "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        // The greeting, so that the page — and this test — knows it is in.
+        let first = response.chunk().await.unwrap().unwrap();
+        assert!(first.starts_with(b": connected"));
+        response
+    }
+
+    #[tokio::test]
+    async fn what_rust_emits_reaches_the_newest_page() {
+        use tauri::Emitter;
+
+        let server = serve(false, None).await;
+        let mut older = open_events(&server).await;
+        let mut newer = open_events(&server).await;
+
+        server
+            ._app
+            .emit("mcp://invoke", json!({"id": "1", "tool": "t"}))
+            .unwrap();
+        let event = next_event(&mut newer).await;
+        assert_eq!(
+            event,
+            json!({"event": "mcp://invoke", "payload": {"id": "1", "tool": "t"}})
+        );
+
+        // Once the newest has gone, the one before it is the window.
+        drop(newer);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        server
+            ._app
+            .emit("mcp://invoke", json!({"id": "2"}))
+            .unwrap();
+        let event = next_event(&mut older).await;
+        assert_eq!(event["payload"]["id"], "2");
+    }
+
+    #[tokio::test]
+    async fn the_event_stream_needs_the_marker() {
+        let server = serve(false, None).await;
+        let response = reqwest::Client::new()
+            .get(format!("http://{}/api/events", server.address))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403);
     }
 }

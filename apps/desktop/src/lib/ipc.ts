@@ -8,6 +8,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import { openRevealed } from "./revealLink";
 
 /** A file inside the open project. */
 export interface ProjectFile {
@@ -127,6 +128,14 @@ export interface EngineInfo {
 }
 
 /** Per-project settings, as persisted in `yaz.toml`. */
+/** `[document]` in `yaz.toml`. */
+export interface DocumentMetadata {
+  title?: string;
+  authors?: string[];
+  date?: string;
+  language?: string;
+}
+
 export interface ProjectSettings {
   engineId: string | null;
   entry: string | null;
@@ -140,6 +149,8 @@ export interface ProjectSettings {
    * and believe they have changed something.
    */
   images: string;
+  /** `[document]` in `yaz.toml`: a fallback for what the LaTeX does not say. */
+  document: DocumentMetadata | null;
 }
 
 /**
@@ -282,11 +293,28 @@ export async function readProjectBytes(
   root: string,
   relativePath: string,
 ): Promise<Uint8Array> {
-  const bytes = await invoke<number[]>("read_project_bytes", {
-    root,
-    relativePath,
-  });
-  return new Uint8Array(bytes);
+  return asBytes(
+    await invoke<Bytes>("read_project_bytes", {
+      root,
+      relativePath,
+    }),
+  );
+}
+
+/**
+ * What a command that answers with bytes hands back: an `ArrayBuffer` from
+ * the desktop's IPC, a `Uint8Array` from the web build's `fetch`. An array of
+ * numbers is what both used to be, and still reads.
+ */
+type Bytes = ArrayBuffer | Uint8Array | number[];
+
+function asBytes(bytes: Bytes): Uint8Array {
+  return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+}
+
+/** A path for a header: every header value must be plain ASCII. */
+function headerValue(text: string): string {
+  return encodeURIComponent(text);
 }
 
 /** Write a project-relative file as bytes, creating its folders. */
@@ -295,18 +323,40 @@ export async function writeProjectBytes(
   relativePath: string,
   contents: Uint8Array,
 ): Promise<void> {
-  return invoke("write_project_bytes", {
-    root,
-    relativePath,
-    // Tauri's IPC carries JSON, so the bytes cross as numbers. Fine for the
-    // images this exists for; a video of any length would want a stream.
-    contents: Array.from(contents),
+  // The bytes are the body and the paths ride in headers: a raw request,
+  // which both hosts carry as bytes rather than as a JSON array of numbers.
+  return invoke("write_project_bytes", contents, {
+    headers: {
+      "yaz-root": headerValue(root),
+      "yaz-path": headerValue(relativePath),
+    },
   });
 }
 
+/** The most one file brought into the project may hold (as Rust refuses). */
+export const UPLOAD_LIMIT = 50 * 1024 * 1024;
+
 export async function readArtefact(path: string): Promise<Uint8Array> {
-  const bytes = await invoke<number[]>("read_artefact", { path });
-  return new Uint8Array(bytes);
+  return asBytes(await invoke<Bytes>("read_artefact", { path }));
+}
+
+/** The project as one zip, without `build/` and dot-folders. */
+export async function projectArchive(root: string): Promise<Uint8Array> {
+  return asBytes(await invoke<Bytes>("project_archive", { root }));
+}
+
+/**
+ * Ask, in the desktop's own save dialog, where to keep some bytes, and write
+ * them there. Where they went, or null when the dialog was cancelled. The web
+ * build never calls this: a browser saves a download itself.
+ */
+export function saveBytesAs(
+  name: string,
+  contents: Uint8Array,
+): Promise<string | null> {
+  return invoke("save_bytes_as", contents, {
+    headers: { "yaz-name": headerValue(name) },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -530,6 +580,73 @@ export function zoteroLaunch(pluginId: string): Promise<void> {
   return invoke<void>("plugin_zotero_launch", { pluginId });
 }
 
+/**
+ * What a reveal answered: whether the library had it, and — from the web
+ * server, where the server's own opener would show it to nobody — the link for
+ * this page to open.
+ */
+interface Revealed {
+  found: boolean;
+  open: string | null;
+}
+
+function revealed(answer: Revealed | boolean): boolean {
+  // A desktop build of an older host answered a plain boolean.
+  if (typeof answer === "boolean") return answer;
+  if (answer.open) openRevealed(answer.open);
+  return answer.found;
+}
+
+/**
+ * Select the item behind a citation key in Zotero. `false` when the library
+ * has no item with that key. The link is the Rust side's to build.
+ */
+export async function zoteroReveal(
+  pluginId: string,
+  citationKey: string,
+): Promise<boolean> {
+  return revealed(
+    await invoke<Revealed>("plugin_zotero_reveal", { pluginId, citationKey }),
+  );
+}
+
+export async function zoteroRevealAnnotation(
+  pluginId: string,
+  annotationKeys: string[],
+  citationKey: string | null,
+  root: string | null = null,
+): Promise<boolean> {
+  return revealed(
+    await invoke<Revealed>("plugin_zotero_reveal_annotation", {
+      pluginId,
+      annotationKeys,
+      citationKey,
+      root,
+    }),
+  );
+}
+
+/** One highlight by key: `plugin_zotero_highlight`. */
+export interface ZoteroHighlight {
+  key: string;
+  attachmentKey: string;
+  page: number | null;
+  citationKey: string | null;
+  text: string | null;
+  comment: string | null;
+  color: string | null;
+}
+
+export function zoteroHighlight(
+  pluginId: string,
+  annotationKey: string,
+): Promise<ZoteroHighlight | null> {
+  return invoke<ZoteroHighlight | null>("plugin_zotero_highlight", {
+    pluginId,
+    annotationKey,
+  });
+}
+
 /** A bundled core plugin, as the Rust side reports it. */
 export interface CorePlugin {
   id: string;
@@ -587,6 +704,23 @@ export interface McpStatus {
   token: string | null;
   /** How many tools an agent can reach right now. */
   tools: number;
+  /** Whether the author has allowed tools that change the paper (ADR-0038). */
+  writeAllowed: boolean;
+}
+
+/** Allow or forbid an agent to call tools that change the paper. */
+export function mcpSetWriteAllowed(allowed: boolean): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_set_write_allowed", { allowed });
+}
+
+/** Write the open project's `.mcp.json`; resolves to its path. */
+export function mcpWriteClientConfig(): Promise<string> {
+  return invoke<string>("mcp_write_client_config");
+}
+
+/** Remove yaz from the open project's `.mcp.json` again. */
+export function mcpForgetClientConfig(): Promise<void> {
+  return invoke<void>("mcp_forget_client_config");
 }
 
 /** Start answering MCP, on a port or on whichever one is free. */
@@ -1053,4 +1187,30 @@ export function collabFlush(
 /** Look at the folder now, for files written by something other than yaz. */
 export function collabRescan(root: string): Promise<void> {
   return invoke<void>("collab_rescan", { root });
+}
+
+/** Append to a plugin's journal (ADR-0039). */
+export function pluginJournalAppend(
+  pluginId: string,
+  entry: Record<string, unknown>,
+): Promise<void> {
+  return invoke("plugin_journal_append", { pluginId, entry });
+}
+
+/** A plugin's last journal entries, oldest first. */
+export function pluginJournalRead(
+  pluginId: string,
+  limit?: number,
+): Promise<Record<string, unknown>[]> {
+  return invoke("plugin_journal_read", { pluginId, limit: limit ?? null });
+}
+
+/** Record a version of named project files, for a plugin with `vcs`. */
+export function pluginVcsCommit(
+  pluginId: string,
+  root: string,
+  message: string,
+  paths: string[],
+): Promise<Commit | null> {
+  return invoke("plugin_vcs_commit", { pluginId, root, message, paths });
 }

@@ -39,6 +39,14 @@ const webShims = {
   "@yaz-host/collab-link": fileURLToPath(
     new URL("./src/web/collabLink.ts", import.meta.url),
   ),
+  // A file for the person: a browser download rather than a save dialog.
+  "@yaz-host/download": fileURLToPath(
+    new URL("./src/web/download.ts", import.meta.url),
+  ),
+  // The shortcuts a browser keeps for itself, and what yaz binds instead.
+  "@yaz-host/keys": fileURLToPath(
+    new URL("./src/web/keys.ts", import.meta.url),
+  ),
 };
 
 /** What the desktop build resolves the `@yaz-host/…` modules to. */
@@ -51,6 +59,12 @@ const hostModules = {
   ),
   "@yaz-host/collab-link": fileURLToPath(
     new URL("./src/lib/collab/noLink.ts", import.meta.url),
+  ),
+  "@yaz-host/download": fileURLToPath(
+    new URL("./src/lib/download.ts", import.meta.url),
+  ),
+  "@yaz-host/keys": fileURLToPath(
+    new URL("./src/lib/keys/hostKeys.ts", import.meta.url),
   ),
 };
 

@@ -27,6 +27,8 @@
  * rather than fifteen unrelated ones.
  */
 
+import { HOST_KEYS } from "@yaz-host/keys";
+
 /** What a shortcut asks the application to do. */
 export type CommandId =
   // Everything you can do, in one list
@@ -42,6 +44,9 @@ export type CommandId =
   | "document.save"
   | "document.compile"
   | "document.recordVersion"
+  // Reviewing (ADR-0040)
+  | "review.toggleSuggesting"
+  | "review.comment"
   // Formatting
   | "format.bold"
   | "format.italic"
@@ -120,9 +125,9 @@ export const SUITES: readonly {
  * The shortcuts, as they ship.
  *
  * Ordered by suite so the settings list reads as groups rather than as an
- * alphabet.
+ * alphabet. What a host keeps for itself is replaced in {@link SHORTCUTS}.
  */
-export const SHORTCUTS: readonly Shortcut[] = [
+const DECLARED: readonly Shortcut[] = [
   // ---- core: without these there is no keyboard ---------------------------
   {
     /*
@@ -237,6 +242,19 @@ export const SHORTCUTS: readonly Shortcut[] = [
     keys: "Mod-Space v",
     suites: ["yaz"],
   },
+  {
+    // T for tracking, which is what everybody from Word calls it.
+    id: "review.toggleSuggesting",
+    labelKey: "review-suggesting",
+    keys: "Mod-Space t",
+    suites: ["yaz"],
+  },
+  {
+    id: "review.comment",
+    labelKey: "review-add-comment",
+    keys: "Mod-Space c",
+    suites: ["yaz"],
+  },
 
   // ---- what someone arriving from Word already knows ----------------------
   {
@@ -341,6 +359,26 @@ export const SHORTCUTS: readonly Shortcut[] = [
     editor: true,
   },
 ];
+
+/**
+ * The declared shortcuts with the host's replacements put in: a browser keeps
+ * some keys for itself (`src/web/keys.ts`), a desktop window none.
+ */
+export function forHost(
+  declared: readonly Shortcut[],
+  replaced: Partial<Record<CommandId, string>>,
+): Shortcut[] {
+  return declared.map((shortcut) => {
+    const keys = replaced[shortcut.id];
+    return keys === undefined ? shortcut : { ...shortcut, keys };
+  });
+}
+
+/** The shortcuts, as they ship in this build. */
+export const SHORTCUTS: readonly Shortcut[] = forHost(DECLARED, HOST_KEYS);
+
+/** The shortcuts as declared, before a host replaced any. */
+export const DECLARED_SHORTCUTS = DECLARED;
 
 /** How the user has changed things. */
 export interface KeyPreferences {

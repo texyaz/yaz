@@ -19,6 +19,7 @@ a back door.
 
 | | Plugin | What it does |
 | --- | --- | --- |
+| ✎ | [AI writing](/reference/generated/plugins/ai) | Write with an AI as a white box: every AI sentence tied to the highlight it rests on, and proofed by you. |
 | ≡ | [Text formats](/reference/generated/plugins/formats) | Highlighting for the files a LaTeX project is full of that are not LaTeX: Markdown, TOML, YAML and BibTeX. |
 | ∑ | [LaTeX packages](/reference/generated/plugins/latex-packages) | Preview support for what the common LaTeX packages add: glossaries, biblatex, csquotes, amsmath, hyperref and the rest. |
 | ▣ | [Learn](/reference/generated/plugins/learn) | Capture any part of the application as a clean image or a short clip, for documenting how it works. |

@@ -48,12 +48,17 @@ export type IconName =
   | "sun"
   | "person"
   | "calendar"
+  | "download"
+  | "upload"
   | "heading"
   | "globe"
   | "code"
   | "pencil"
   | "trash"
   | "file-plus"
+  | "comment"
+  | "check"
+  | "suggest"
   | "folder-plus";
 
 /**
@@ -70,6 +75,12 @@ export const ICONS: Record<IconName, string> = {
   // Deleting: a bin with a lid. Drawn as a bin rather than an X because an X
   // is "close" everywhere else in this interface.
   trash: "M3.5 4.5h9M6.5 4.5V3h3v1.5M4.8 4.5l.6 9h5.2l.6-9M6.8 7v4M9.2 7v4",
+  // A speech bubble: a remark about the text, not a change to it.
+  comment: "M2.5 3h11v7.5H7L4 13v-2.5H2.5z",
+  // A tick: taking what was suggested.
+  check: "M3 8.5l3 3 7-7",
+  // A nib over a struck line: changing the text as a proposal.
+  suggest: "M11.2 2.3l2.5 2.5-6.4 6.4-3.1.6.6-3.1zM2 14h12",
   "file-plus": "M4 1.5h4L11 4.5v4M4 1.5V14.5h3M8 1.5v3h3M11 10v4M9 12h4",
   "folder-plus": "M2 4h4l1.2 1.5H14v4M2 4v9h6M12 10v4M10 12h4",
   folder: "M2 4.5h4l1.2 1.5H14v6.5H2z",
@@ -110,4 +121,8 @@ export const ICONS: Record<IconName, string> = {
   globe:
     "M8 2a6 6 0 100 12A6 6 0 008 2zM2 8h12M8 2c1.8 2 1.8 10 0 12M8 2c-1.8 2-1.8 10 0 12",
   code: "M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4",
+  // An arrow into a tray: a copy that ends up on this machine.
+  download: "M8 2v8M4.5 6.5L8 10l3.5-3.5M2.5 11v2.5h11V11",
+  // The same arrow leaving it: a copy that goes into the project.
+  upload: "M8 10V2M4.5 5.5L8 2l3.5 3.5M2.5 11v2.5h11V11",
 };

@@ -52,4 +52,26 @@ describe("invoke over HTTP", () => {
       "403 missing x-yaz-web header",
     );
   });
+
+  it("sends bytes as the body, with the other arguments as headers", async () => {
+    const fetched = answer(200, "null");
+
+    await invoke("write_project_bytes", new Uint8Array([1, 2, 255]), {
+      headers: { "yaz-root": "%2Fthesis", "yaz-path": "a.png" },
+    });
+
+    const [, request] = fetched.mock.calls[0]!;
+    expect(request.headers["content-type"]).toBe("application/octet-stream");
+    expect(request.headers["x-yaz-web"]).toBe("1");
+    expect(request.headers["yaz-root"]).toBe("%2Fthesis");
+    expect([...(request.body as Uint8Array)]).toEqual([1, 2, 255]);
+  });
+
+  it("answers bytes with bytes", async () => {
+    answer(200, "PK", "application/octet-stream");
+
+    const bytes = await invoke<Uint8Array>("project_archive", { root: "/t" });
+    expect(bytes).toBeInstanceOf(Uint8Array);
+    expect([...bytes]).toEqual([80, 75]);
+  });
 });

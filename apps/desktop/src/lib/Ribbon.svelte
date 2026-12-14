@@ -60,6 +60,11 @@
         icon?: IconName | undefined;
         value: string;
         placeholderKey?: string | undefined;
+        /**
+         * Why it cannot be changed here, when it cannot: the value is defined
+         * elsewhere (another file, a macro, `yaz.toml`). Shown on hover.
+         */
+        locked?: string | undefined;
         onchange: (value: string) => void;
       }
     | {
@@ -68,6 +73,11 @@
         icon?: IconName | undefined;
         value: string;
         options: { value: string; label: string }[];
+        /**
+         * Why it cannot be changed here, when it cannot: the value is defined
+         * elsewhere (another file, a macro, `yaz.toml`). Shown on hover.
+         */
+        locked?: string | undefined;
         onchange: (value: string) => void;
       }
     | {
@@ -78,6 +88,11 @@
         choice: DateChoice;
         /** The chosen day as the document's language writes it. */
         formatted: string;
+        /**
+         * Why it cannot be changed here, when it cannot: the value is defined
+         * elsewhere (another file, a macro, `yaz.toml`). Shown on hover.
+         */
+        locked?: string | undefined;
         onchange: (choice: DateChoice) => void;
       };
 
@@ -371,6 +386,8 @@
                   <input
                     type="text"
                     value={control.value}
+                    readonly={control.locked !== undefined}
+                    title={control.locked ?? control.value}
                     placeholder={control.placeholderKey ? t(control.placeholderKey) : ""}
                     onchange={(event) => control.onchange(event.currentTarget.value)}
                   />
@@ -381,6 +398,8 @@
                   <span class="caption">{t(control.labelKey)}</span>
                   <select
                     value={control.choice.kind}
+                    disabled={control.locked !== undefined}
+                    title={control.locked}
                     onchange={(event) => {
                       const kind = event.currentTarget.value;
                       if (kind === "on") {
@@ -430,6 +449,8 @@
                   <span class="caption">{t(control.labelKey)}</span>
                   <select
                     value={control.value}
+                    disabled={control.locked !== undefined}
+                    title={control.locked}
                     onchange={(event) => control.onchange(event.currentTarget.value)}
                   >
                     {#each control.options as option (option.value)}
