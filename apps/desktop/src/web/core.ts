@@ -11,18 +11,37 @@
 import { at } from "./base";
 
 /** The header the server requires, which another origin cannot send unasked. */
-const MARKER = { "x-yaz-web": "1" };
+export const MARKER = { "x-yaz-web": "1" };
 
+/** What Tauri's `invoke` takes besides the arguments. */
+export interface InvokeOptions {
+  headers?: Record<string, string>;
+}
+
+/**
+ * Run a command on the server.
+ *
+ * Arguments are JSON, as on the desktop — or, for a command that takes bytes,
+ * the bytes themselves with the rest of its arguments in `options.headers`,
+ * as Tauri carries a raw request. They cross as the body, not as a JSON array
+ * of numbers four times their size.
+ */
 export async function invoke<T>(
   command: string,
-  args: Record<string, unknown> = {},
+  args: Record<string, unknown> | Uint8Array | ArrayBuffer = {},
+  options: InvokeOptions = {},
 ): Promise<T> {
+  const raw = args instanceof Uint8Array || args instanceof ArrayBuffer;
   const response = await fetch(
     at(`api/invoke/${encodeURIComponent(command)}`),
     {
       method: "POST",
-      headers: { "content-type": "application/json", ...MARKER },
-      body: JSON.stringify(args),
+      headers: {
+        ...options.headers,
+        "content-type": raw ? "application/octet-stream" : "application/json",
+        ...MARKER,
+      },
+      body: raw ? (args as BodyInit) : JSON.stringify(args),
     },
   );
 

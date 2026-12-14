@@ -66,21 +66,26 @@ serde_json.workspace = true
 toml.workspace = true
 keyring.workspace = true
 url.workspace = true
+# The paths a raw-bodied command carries in its headers.
+percent-encoding = "2"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 walkdir.workspace = true
 # The plugin host is async: Zotero probing must not block the command thread,
 # and the library is shared state behind an RwLock.
 tokio = { workspace = true, features = ["net", "signal"] }
-reqwest.workspace = true
+# `stream`: the door to several spaces passes a space's answer on as it
+# arrives, so the page's event stream (ADR-0041) is not held back.
+reqwest = { workspace = true, features = ["stream"] }
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "tokio", "ws"] }
 tower-http = { version = "0.6", optional = true, features = ["fs", "compression-gzip"] }
 # Sign-in for the web server (ADR-0033): the PKCE challenge and the random
 # names of sessions. Both pure Rust, so nothing here needs a C toolchain.
 sha2 = { workspace = true, optional = true }
 getrandom = { version = "0.3", optional = true }
-# The door to several spaces (ADR-0036) opens each link a second time, to the
-# space it is for. The versions are the ones axum itself builds on.
+# The stream of events to a page (ADR-0041), and the door to several spaces
+# (ADR-0036), which opens each link a second time, to the space it is for.
+# The versions are the ones axum itself builds on.
 tokio-tungstenite = { version = "0.29", optional = true }
 futures-util = { version = "0.3", optional = true, default-features = false, features = ["sink", "std"] }
 trash = { version = "5.2.6", default-features = false, features = ["coinit_apartmentthreaded"] }

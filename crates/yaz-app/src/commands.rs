@@ -653,9 +653,13 @@ pub fn read_file(root: String, relative_path: String) -> Result<String> {
 /// handing it to an unscoped reader — would put the boundary in the wrong
 /// process (ADR-0006).
 #[tauri::command]
-pub fn read_project_bytes(root: String, relative_path: String) -> Result<Vec<u8>> {
+///
+/// The bytes cross as bytes: a raw IPC response on the desktop, a binary body
+/// over the web, never a JSON array of numbers four times their size.
+pub fn read_project_bytes(root: String, relative_path: String) -> Result<tauri::ipc::Response> {
     let path = resolve_in_root(Utf8Path::new(&root), &relative_path)?;
     std::fs::read(&path)
+        .map(tauri::ipc::Response::new)
         .map_err(|error| CommandError::new("error-fs-io", format!("{path}: {error}")))
 }
 
@@ -667,9 +671,51 @@ pub fn read_project_bytes(root: String, relative_path: String) -> Result<Vec<u8>
 /// ([ADR-0006]).
 ///
 /// [ADR-0006]: https://github.com/texyaz/yaz/blob/main/docs/adr/0006-plugin-runtime-and-capabilities.md
+///
+/// The contents are the request's raw body and the two paths are headers,
+/// `yaz-root` and `yaz-path`, each percent-encoded: bytes cross as bytes, on
+/// the desktop's IPC and over the web alike, rather than as a JSON array of
+/// numbers four times their size. Larger than [`UPLOAD_LIMIT`] is refused.
 #[tauri::command]
-pub fn write_project_bytes(root: String, relative_path: String, contents: Vec<u8>) -> Result<()> {
-    let path = resolve_in_root(Utf8Path::new(&root), &relative_path)?;
+pub fn write_project_bytes(request: tauri::ipc::Request<'_>) -> Result<()> {
+    let root = header_argument(&request, "yaz-root")?;
+    let relative_path = header_argument(&request, "yaz-path")?;
+    let tauri::ipc::InvokeBody::Raw(contents) = request.body() else {
+        return Err(CommandError::new(
+            "error-fs-io",
+            "write_project_bytes takes the file as a raw body",
+        ));
+    };
+    write_bytes_in_root(&root, &relative_path, contents)
+}
+
+/// The most one file written as bytes may hold: an upload, a pasted picture.
+pub(crate) const UPLOAD_LIMIT: usize = 50 * 1024 * 1024;
+
+/// A percent-encoded argument carried in a request header.
+pub(crate) fn header_argument(request: &tauri::ipc::Request<'_>, name: &str) -> Result<String> {
+    let value = request
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| CommandError::new("error-fs-io", format!("missing header {name}")))?;
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|error| CommandError::new("error-fs-io", format!("{name}: {error}")))
+}
+
+/// Write bytes to a project-relative path, creating its folders; the path is
+/// resolved inside the root first, so `..` and a link out of it are refused.
+pub(crate) fn write_bytes_in_root(root: &str, relative_path: &str, contents: &[u8]) -> Result<()> {
+    if contents.len() > UPLOAD_LIMIT {
+        return Err(yaz_core::Error::TooLarge {
+            path: Utf8PathBuf::from(relative_path),
+            limit: UPLOAD_LIMIT as u64,
+        }
+        .into());
+    }
+    let path = resolve_in_root(Utf8Path::new(root), relative_path)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| CommandError::new("error-fs-io", format!("{parent}: {error}")))?;
@@ -980,6 +1026,7 @@ pub fn get_project_settings(root: String) -> Result<ProjectSettingsDto> {
             .images
             .unwrap_or_else(yaz_core::project::default_images)
             .to_string(),
+        document: settings.document,
     })
 }
 
@@ -1099,6 +1146,8 @@ pub struct ProjectSettingsDto {
     workspace: Option<String>,
     /// Where pictures brought into the document are kept, already defaulted.
     images: String,
+    /// `[document]`: what the document is, for when its LaTeX does not say.
+    document: Option<yaz_core::project::DocumentMetadata>,
 }
 
 #[cfg(test)]
@@ -1462,9 +1511,10 @@ impl StartupClock {
 
 /// Read a produced artefact as bytes, for handing the PDF to pdf.js.
 #[tauri::command]
-pub fn read_artefact(path: String) -> Result<Vec<u8>> {
+pub fn read_artefact(path: String) -> Result<tauri::ipc::Response> {
     let path = Utf8PathBuf::from(path);
     std::fs::read(&path)
+        .map(tauri::ipc::Response::new)
         .map_err(|error| CommandError::new("error-fs-io", format!("{path}: {error}")))
 }
 

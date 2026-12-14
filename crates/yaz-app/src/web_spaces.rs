@@ -397,10 +397,9 @@ async fn pass(door: &Door, space: &Space, to: &str, request: Request) -> Respons
     };
     let status = answer.status();
     let headers = answer.headers().clone();
-    let Ok(bytes) = answer.bytes().await else {
-        return (StatusCode::BAD_GATEWAY, "this space stopped answering").into_response();
-    };
-    let mut response = Response::new(Body::from(bytes));
+    // Passed on as it arrives rather than read to the end first: the stream of
+    // events to a page (ADR-0041) never ends, and a PDF need not wait whole.
+    let mut response = Response::new(Body::from_stream(answer.bytes_stream()));
     *response.status_mut() = status;
     for (name, value) in &headers {
         if passes(name) {

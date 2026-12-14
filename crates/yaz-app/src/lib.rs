@@ -24,6 +24,8 @@ mod mcp;
 mod mcp_commands;
 mod plugin_host;
 mod plugin_updates;
+mod plugin_writing;
+mod transfer;
 mod vcs_commands;
 
 pub use commands::StartupClock;
@@ -80,6 +82,19 @@ pub fn use_remote_zotero<R: tauri::Runtime>(
     use tauri::Manager as _;
     app.state::<plugin_host::PluginHost>()
         .use_remote_zotero(endpoint);
+}
+
+/// Hand links to Zotero and to a reader back to the page instead of opening
+/// them on this machine.
+///
+/// For the web server, where this machine is the server: a link opened here
+/// shows Zotero to nobody, while the person's browser opens it in their own
+/// Zotero or a tab. Like [`use_remote_zotero`], call it after [`install`] and
+/// before the first command; it is not itself a command.
+pub fn open_links_in_browser<R: tauri::Runtime>(app: &tauri::App<R>) {
+    use tauri::Manager as _;
+    app.state::<plugin_host::PluginHost>()
+        .open_links_in_browser();
 }
 
 /// Turn on the shared sessions of ADR-0035 for every project this host opens.
@@ -170,6 +185,9 @@ pub fn install<R: tauri::Runtime>(
             mcp_commands::mcp_stop,
             mcp_commands::mcp_status,
             mcp_commands::mcp_set_project,
+            mcp_commands::mcp_set_write_allowed,
+            mcp_commands::mcp_write_client_config,
+            mcp_commands::mcp_forget_client_config,
             mcp_commands::mcp_set_plugin_tools,
             mcp_commands::mcp_drop_plugin_tools,
             mcp_commands::mcp_tool_result,
@@ -183,6 +201,8 @@ pub fn install<R: tauri::Runtime>(
             commands::read_project_bytes,
             commands::write_project_bytes,
             commands::read_artefact,
+            transfer::project_archive,
+            transfer::save_bytes_as,
             commands::locate_in_source,
             commands::report_ready,
             plugin_host::plugin_has_credential,
@@ -196,6 +216,12 @@ pub fn install<R: tauri::Runtime>(
             plugin_host::plugin_zotero_refresh_bibliography,
             plugin_host::plugin_zotero_installed,
             plugin_host::plugin_zotero_launch,
+            plugin_host::plugin_zotero_reveal,
+            plugin_host::plugin_zotero_reveal_annotation,
+            plugin_host::plugin_zotero_highlight,
+            plugin_writing::plugin_journal_append,
+            plugin_writing::plugin_journal_read,
+            plugin_writing::plugin_vcs_commit,
             plugin_host::plugin_zotero_search,
             plugin_host::plugin_zotero_annotations,
             plugin_host::plugin_zotero_ensure_in_bibliography,

@@ -47,6 +47,15 @@ pub enum Error {
         path: Utf8PathBuf,
     },
 
+    /// A folder holds more than an operation on it will take at once.
+    #[error("{path} holds more than {limit} bytes")]
+    TooLarge {
+        /// The folder.
+        path: Utf8PathBuf,
+        /// The most that was allowed, in bytes.
+        limit: u64,
+    },
+
     /// Underlying I/O failure.
     #[error("i/o error at {path}")]
     Io {
@@ -70,6 +79,7 @@ impl Error {
             Error::OutsideRoot { .. } => "error-fs-outside-root",
             Error::Undecodable { .. } => "error-fs-undecodable",
             Error::ConflictingWrite { .. } => "error-fs-conflicting-write",
+            Error::TooLarge { .. } => "error-fs-too-large",
             Error::Io { .. } => "error-fs-io",
         }
     }

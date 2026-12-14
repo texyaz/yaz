@@ -68,10 +68,13 @@ same handler the desktop application registers.**
 - Bytes cross as JSON arrays of numbers, as they do on the desktop. Over a
   network that is four times the size of the PDF before compression. The
   server compresses responses; a binary path is the obvious next step and is
-  not taken here.
+  not taken here. _Amended by [ADR-0041](0041-the-web-server-carries-files-and-events):
+  bytes now cross as bytes, both ways._
 - **Nothing travels from Rust to the page.** The one event yaz emits — an
   agent calling a plugin's MCP tool — is not delivered, so that call fails
-  with a timeout. Core MCP tools are unaffected.
+  with a timeout. Core MCP tools are unaffected. _Amended by
+  [ADR-0041](0041-the-web-server-carries-files-and-events): events are
+  streamed over `GET /api/events` to the page that connected last._
 - A folder is chosen by typing its path, because the browser's file picker
   browses the wrong machine. Recent projects make this a once-per-project cost.
 - The OS keychain may not exist on a headless server, in which case storing a

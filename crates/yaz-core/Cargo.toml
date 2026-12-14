@@ -20,6 +20,11 @@ notify.workspace = true
 notify-debouncer-full.workspace = true
 walkdir.workspace = true
 semver.workspace = true
+# A project as one file to take away (`archive`). The version tectonic already
+# brings, deflate through flate2's pure-Rust backend only: nothing to link,
+# which is what ADR-0014 asks of every dependency.
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
+flate2.workspace = true
 
 # yaz-core owns the single HTTP client constructor (see src/net.rs), so the TLS
 # trust policy in ADR-0019 has one implementation rather than one per caller.

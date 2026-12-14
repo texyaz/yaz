@@ -87,6 +87,18 @@
     pagination,
   } from "./editor/pagination";
   import { editorKeymap } from "./keys/editorKeys";
+  import {
+    applyReview,
+    review,
+    reviewItemsOf,
+    reviewReply,
+  } from "./editor/review";
+  import type {
+    ReviewConfig,
+    ReviewEdit,
+    ReviewItem,
+    ReviewThread,
+  } from "./editor/review";
   import type { ResolvedShortcut } from "./keys/registry";
 
   interface Props {
@@ -118,6 +130,10 @@
      * is the editor's own.
      */
     formatPreview?: Extension | null;
+    /** Reviewing: whether typing is suggested, and as whom (ADR-0040). */
+    reviewing?: ReviewConfig;
+    /** Asked to reply to a comment thread from its card. */
+    onReply?: (thread: ReviewThread) => void;
     /**
      * Whether this buffer holds LaTeX at all.
      *
@@ -418,6 +434,8 @@
     formatBar = false,
     latex = false,
     formatPreview = null,
+    reviewing = { suggesting: false, author: null },
+    onReply,
   }: Props = $props();
 
 
@@ -516,6 +534,33 @@
     },
   ) {
     applyFormat(produce);
+  }
+
+  /** The review marks in the buffer, for the review tab. */
+  export function reviewItemsNow(): ReviewItem[] {
+    return view ? reviewItemsOf(view.state) : [];
+  }
+
+  /** Apply review edits (accept, reject, comment) as one step of undo. */
+  export function reviewEdit(edits: ReviewEdit[]) {
+    if (view) applyReview(view, edits);
+  }
+
+  /** The selection, for a comment to wrap. */
+  export function selectionNow(): { from: number; to: number } {
+    const range = view?.state.selection.main;
+    return range ? { from: range.from, to: range.to } : { from: 0, to: 0 };
+  }
+
+  /** Put the caret on a mark and show it, which opens its card. */
+  export function goToOffset(offset: number) {
+    const instance = view;
+    if (!instance) return;
+    instance.dispatch({
+      selection: { anchor: Math.min(offset, instance.state.doc.length) },
+      scrollIntoView: true,
+    });
+    instance.focus();
   }
 
   /** What the selection already is, for controls that live outside the pane. */
@@ -710,6 +755,9 @@
    */
   const formatPreviewCompartment = new Compartment();
 
+  /** Reviewing (ADR-0040): reconfigured, so switching suggest mode keeps the undo history. */
+  const reviewCompartment = new Compartment();
+
   /*
    * Colours come from the theme token contract, never literals — ADR-0010 makes
    * a hardcoded colour in a component a lint failure, and it is what lets a user
@@ -807,6 +855,7 @@
       // StreamLanguage does not give us one (ADR-0004).
       languageCompartment.of([]),
       formatPreviewCompartment.of([]),
+      reviewCompartment.of([]),
       // Which shared file this is. Always present, so that the effect that
       // names it is understood whether or not a session has been bound yet.
       boundFileField,
@@ -1050,6 +1099,19 @@
     view?.dispatch({
       effects: formatPreviewCompartment.reconfigure(
         rich && formatPreview ? formatPreview : [],
+      ),
+    });
+  });
+
+  // Review marks are drawn in LaTeX only: `\\added` means nothing in Markdown.
+  $effect(() => {
+    const config = { ...reviewing };
+    const reply = onReply;
+    view?.dispatch({
+      effects: reviewCompartment.reconfigure(
+        latex
+          ? [review(config), ...(reply ? [reviewReply.of(reply)] : [])]
+          : [],
       ),
     });
   });

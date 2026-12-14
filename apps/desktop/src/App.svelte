@@ -36,6 +36,18 @@
   import BibliographyFix from "./lib/BibliographyFix.svelte";
   import Citations from "./lib/Citations.svelte";
   import Tasks from "./lib/Tasks.svelte";
+  import Review from "./lib/Review.svelte";
+  import {
+    documentMeta,
+    editableHere,
+    readProject,
+    withBuffer,
+  } from "./lib/editor/documentMeta";
+  import type {
+    DocumentFallback,
+    MetaField,
+    ProjectFile,
+  } from "./lib/editor/documentMeta";
   import Details from "./lib/Details.svelte";
   import type { Heading } from "./lib/editor/structure";
   import { LINE_NUMBERING } from "./lib/editor/lineNumbers";
@@ -107,6 +119,9 @@
   import * as layoutTree from "./lib/workspace/layout";
   import type { Node as LayoutNode, TabId } from "./lib/workspace/layout";
   import PdfView from "./lib/PdfView.svelte";
+  import { offerDownload } from "@yaz-host/download";
+  import { archiveName, pdfName } from "./lib/downloads";
+  import { pickFiles, uploadFiles } from "./lib/files/upload";
   import Picker from "./lib/Picker.svelte";
   import * as ipc from "./lib/ipc";
   import { readText, useSession, writeText } from "./lib/collab/store";
@@ -114,6 +129,26 @@
   import type { CollabBar, Peer } from "./lib/collab/presence";
   import { initials } from "./lib/person";
   import { signedInPerson } from "@yaz-host/account";
+  import {
+    acceptEdit,
+    allEdits,
+    authorColours,
+    authorId,
+    authorsIn,
+    commentEdit,
+    rejectEdit,
+    replyEdit,
+    requireAuthor,
+    resolveEdits,
+    reviewItems,
+    reviewRows,
+  } from "./lib/editor/review";
+  import type {
+    ReviewAuthor,
+    ReviewEdit,
+    ReviewItem,
+    ReviewThread,
+  } from "./lib/editor/review";
   import { describeError } from "./lib/errors";
   import { ownBuild, synctexFor } from "./lib/build";
   import { rememberProject, rememberedProject } from "./lib/session";
@@ -181,6 +216,7 @@
   import LearnPlugin from "../../../plugins/learn/src/main";
   import LatexPackagesPlugin from "../../../plugins/latex-packages/src/main";
   import TodoistPlugin from "../../../plugins/todoist/src/main";
+  import AiWritingPlugin from "../../../plugins/ai/src/main";
 
   /**
    * The editor component itself, not the plugin-facing handle.
@@ -204,6 +240,10 @@
       },
     ) => void;
     formattingNow: () => AppliedFormatting;
+    reviewItemsNow: () => ReviewItem[];
+    reviewEdit: (edits: ReviewEdit[]) => void;
+    selectionNow: () => { from: number; to: number };
+    goToOffset: (offset: number) => void;
   } | null>(null);
 
   /**
@@ -296,6 +336,34 @@
   let project = $state<ipc.ProjectInfo | null>(null);
   let currentFile = $state<string | null>(null);
   let docText = $state("");
+
+  /*
+   * Reviewing (ADR-0040). Whether typing is suggested, and who is reviewing:
+   * the signed-in person on a server, a name asked for once on a desktop.
+   */
+  const REVIEWER_KEY = "yaz.review.name";
+  let suggesting = $state(false);
+  let reviewerName = $state<string>(
+    (() => {
+      try {
+        return localStorage.getItem(REVIEWER_KEY) ?? "";
+      } catch {
+        return "";
+      }
+    })(),
+  );
+  const reviewAuthor = $derived<ReviewAuthor | null>(
+    reviewerName
+      ? { id: authorId(reviewerName), name: reviewerName }
+      : null,
+  );
+  /** A one-line question for reviewing: the reviewer's name, a comment, a reply. */
+  let reviewPrompt = $state<{
+    titleKey: string;
+    placeholderKey?: string;
+    initial?: string;
+    onvalue: (value: string) => void;
+  } | null>(null);
   let dirty = $state(false);
   let busy = $state(false);
   let result = $state<ipc.CompileResult | null>(null);
@@ -650,7 +718,70 @@
    * and it is the `.tex` (ADR-0004), so a co-author who writes `\author{}` by
    * hand and one who uses the ribbon are editing the same thing.
    */
-  const properties = $derived<Properties>(readProperties(docText));
+  /**
+   * The project's files as last read from disk, for what the document is
+   * (title, authors, date, language) when the open file does not say it.
+   * Re-read on opening and after saving, never on a keystroke.
+   */
+  let projectTexts = $state<ProjectFile[]>([]);
+  /** `[document]` from `yaz.toml`, the fallback for all four. */
+  let projectDocument = $state<DocumentFallback | null>(null);
+
+  async function loadProjectTexts() {
+    const open = project;
+    if (!open) {
+      projectTexts = [];
+      projectDocument = null;
+      return;
+    }
+    try {
+      const [files, settings] = await Promise.all([
+        readProject(open.entry, (path) => readText(open.root, path)),
+        ipc.getProjectSettings(open.root),
+      ]);
+      if (project?.root !== open.root) return;
+      projectTexts = files;
+      projectDocument = settings.document;
+    } catch {
+      // What the document is matters less than opening it.
+    }
+  }
+
+  /** Title, authors, date and language, from the whole project. */
+  const meta = $derived(
+    documentMeta(
+      withBuffer(projectTexts, { text: docText, file: currentFile, joined }),
+      projectDocument,
+    ),
+  );
+
+  const properties = $derived<Properties>({
+    ...readProperties(docText),
+    title: meta.title.value,
+    author: meta.author.value,
+    date: meta.date.value,
+    language: meta.language.value,
+  });
+
+  /** Why a field of the Document tab cannot be changed from here, if it cannot. */
+  function lockedHint(field: MetaField): string | undefined {
+    if (editableHere(field.source, currentFile, joined)) return undefined;
+    const source = field.source;
+    switch (source.kind) {
+      case "literal":
+        return t("meta-defined-in", { file: source.file ?? "" });
+      case "macro":
+        return t("meta-from-macro", {
+          file: source.definedIn ?? source.file ?? "",
+        });
+      case "several":
+        return t("meta-several-authors", { file: source.file ?? "" });
+      case "settings":
+        return t("meta-from-settings");
+      default:
+        return undefined;
+    }
+  }
   /**
    * The sheet's proportions, turned if the whole document is.
    *
@@ -860,6 +991,20 @@
 
   let zoteroStatus = $state<ipc.ZoteroStatus | null>(null);
   let connectionsBusy = $state(false);
+
+  /**
+   * What yaz can be driven by, and what is driving it.
+   *
+   * Held rather than derived: the server is a live thing, and asking Rust each
+   * time the dialog rendered would put an IPC call in a reactive expression.
+   */
+  let mcp = $state<ipc.McpStatus>({
+    running: false,
+    address: null,
+    token: null,
+    tools: 0,
+    writeAllowed: false,
+  });
   let settingsOpen = $state(false);
   let settingsSection = $state<string | undefined>(undefined);
   let enginesLoaded = $state(false);
@@ -1159,6 +1304,11 @@
    * the shell's.
    */
   function changeProperty(key: keyof Properties, value: string) {
+    const field =
+      key === "title" || key === "author" || key === "date" || key === "language"
+        ? meta[key]
+        : null;
+    if (field && lockedHint(field) !== undefined) return;
     const edit = setProperty(docText, key, value);
     if (!edit) return;
     if (editorApi) {
@@ -1172,6 +1322,151 @@
     docText = docText.slice(0, edit.from) + edit.insert + docText.slice(edit.to);
     dirty = true;
   }
+
+  /** The reviewer, asking for a name the first time there is none. */
+  function withReviewer(then: (author: ReviewAuthor) => void) {
+    if (reviewAuthor) {
+      then(reviewAuthor);
+      return;
+    }
+    reviewPrompt = {
+      titleKey: "review-name-title",
+      placeholderKey: "review-name-placeholder",
+      onvalue: (value) => {
+        reviewerName = value;
+        try {
+          localStorage.setItem(REVIEWER_KEY, value);
+        } catch {
+          // Private browsing: asked again next time.
+        }
+        then({ id: authorId(value), name: value });
+      },
+    };
+  }
+
+  /**
+   * Make the document compile with review marks: `\usepackage{changes}` and
+   * the author's `\definechangesauthor`, in the buffer when it holds the
+   * preamble, else in the entry file.
+   */
+  async function ensureReviewPreamble(author: ReviewAuthor) {
+    await ensurePackage("changes");
+    const buffer = editorApi?.getText() ?? docText;
+    if (ownsPreamble(buffer)) {
+      const edit = requireAuthor(buffer, author);
+      if (edit && editorApi) editorApi.replaceRange(edit.from, edit.to, edit.insert);
+      return;
+    }
+    if (!project) return;
+    const open = project;
+    try {
+      const entry = await readText(open.root, open.entry);
+      const edit = requireAuthor(entry, author);
+      if (!edit) return;
+      const next = entry.slice(0, edit.from) + edit.insert + entry.slice(edit.to);
+      await writeText(open.root, open.entry, next);
+      entryText = next;
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /** Suggest changes, or edit directly. */
+  function toggleSuggesting() {
+    if (suggesting) {
+      suggesting = false;
+      showNotice(t("review-suggesting-off"));
+      return;
+    }
+    withReviewer((author) => {
+      suggesting = true;
+      showNotice(t("review-suggesting-on"));
+      void ensureReviewPreamble(author);
+    });
+  }
+
+  /** Comment on the selection, or at the caret. */
+  function addComment() {
+    const range = editorComponent?.selectionNow() ?? { from: 0, to: 0 };
+    withReviewer((author) => {
+      reviewPrompt = {
+        titleKey: "review-add-comment",
+        placeholderKey: "review-comment-placeholder",
+        onvalue: (note) => {
+          const text = editorApi?.getText() ?? docText;
+          reviewEdits([commentEdit(text, range.from, range.to, note, author)]);
+          void ensureReviewPreamble(author);
+        },
+      };
+    });
+  }
+
+  function replyTo(thread: ReviewThread) {
+    withReviewer((author) => {
+      reviewPrompt = {
+        titleKey: "review-reply",
+        placeholderKey: "review-comment-placeholder",
+        onvalue: (note) => {
+          const fresh = freshThread(thread);
+          if (fresh) reviewEdits([replyEdit(fresh, note, author)]);
+          void ensureReviewPreamble(author);
+        },
+      };
+    });
+  }
+
+  function reviewEdits(edits: ReviewEdit[]) {
+    editorComponent?.reviewEdit(edits);
+  }
+
+  /** The same mark in the buffer as it is now, in case it moved. */
+  function freshItem(item: ReviewItem): ReviewItem | null {
+    const items = editorComponent?.reviewItemsNow() ?? [];
+    return (
+      items.find((i) => i.kind === item.kind && i.from === item.from && i.to === item.to) ??
+      null
+    );
+  }
+
+  function freshThread(thread: ReviewThread): ReviewThread | null {
+    const root = freshItem(thread.root);
+    if (!root) return null;
+    const text = editorApi?.getText() ?? docText;
+    return reviewRows(text, editorComponent?.reviewItemsNow() ?? []).find(
+      (row) => row.item.from === root.from,
+    )?.thread ?? null;
+  }
+
+  function decide(item: ReviewItem, accept: boolean) {
+    const fresh = freshItem(item);
+    if (!fresh) return;
+    const text = editorApi?.getText() ?? docText;
+    reviewEdits([accept ? acceptEdit(text, fresh) : rejectEdit(text, fresh)]);
+  }
+
+  function resolveThread(thread: ReviewThread) {
+    const fresh = freshThread(thread);
+    if (!fresh) return;
+    reviewEdits(resolveEdits(editorApi?.getText() ?? docText, fresh));
+  }
+
+  function decideAll(accept: boolean) {
+    const text = editorApi?.getText() ?? docText;
+    reviewEdits(allEdits(text, editorComponent?.reviewItemsNow() ?? [], accept));
+  }
+
+  /** What the review tab lists: read from the text only while it is drawn. */
+  const reviewList = $derived.by(() => {
+    if (currentFormat !== "latex") {
+      return { rows: [], names: new Map<string, string>(), colours: new Map<string, string>() };
+    }
+    const items = reviewItems(docText);
+    return {
+      rows: reviewRows(docText, items),
+      names: new Map([...authorsIn(entryText), ...authorsIn(docText)]),
+      colours: authorColours(items),
+    };
+  });
 
   /**
    * Make sure the document loads a package a formatting edit needs.
@@ -1299,6 +1594,12 @@
         return;
       case "document.compile":
         void compile();
+        return;
+      case "review.toggleSuggesting":
+        toggleSuggesting();
+        return;
+      case "review.comment":
+        addComment();
         return;
       case "document.recordVersion":
         askingForMessage = true;
@@ -1946,6 +2247,19 @@
           disabled: !project,
           action: () => askNewFolder(null),
         },
+        {
+          labelKey: "files-upload",
+          icon: "upload" as const,
+          disabled: !project,
+          action: () => void uploadInto(null),
+        },
+        {
+          labelKey: "files-download-project",
+          icon: "download" as const,
+          disabled: !project,
+          separatorBefore: true,
+          action: () => void downloadProject(),
+        },
       ];
     }
 
@@ -1956,6 +2270,12 @@
           icon: "play" as const,
           disabled: !project || busy,
           action: () => void compile(),
+        },
+        {
+          labelKey: "pdf-download",
+          icon: "download" as const,
+          disabled: !pdfData,
+          action: () => void downloadPdf(),
         },
       ];
     }
@@ -2109,6 +2429,59 @@
   }
 
   /**
+   * Bring files from the person's machine into a folder: the one clicked, the
+   * folder of the file clicked, or the root — as for a new file. Picked from
+   * a file picker, or dropped on the list.
+   */
+  async function uploadInto(node: ProjectNode | null, given?: File[]) {
+    if (!project) return;
+    const root = project.root;
+    const files = given ?? (await pickFiles());
+    if (files.length === 0) return;
+    const folder = targetFolder(node);
+    try {
+      const { written, refused } = await uploadFiles(root, folder, files);
+      if (project?.root === root) await refreshProject();
+      if (folder) openFolders = new Set([...openFolders, folder]);
+      for (const { name, reason } of refused) {
+        showNotice(t(reason, { name }));
+      }
+      if (written.length > 0) {
+        showNotice(t("files-uploaded", { count: written.length }));
+      }
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /** Hand the PDF on screen to the person, as a download or a saved file. */
+  async function downloadPdf() {
+    if (!pdfData) return;
+    try {
+      await offerDownload(
+        pdfName(project?.entry ?? "", pdfFile),
+        pdfData,
+        "application/pdf",
+      );
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /** Hand the whole project to the person, as one zip. */
+  async function downloadProject() {
+    if (!project) return;
+    const root = project.root;
+    showNotice(t("files-packing"));
+    try {
+      const bytes = await ipc.projectArchive(root);
+      await offerDownload(archiveName(root), bytes, "application/zip");
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /**
    * Carry out a deletion that has been confirmed.
    *
    * The Rust side sends it to the recycle bin rather than unlinking it, which
@@ -2172,6 +2545,11 @@
         labelKey: "files-new-folder",
         icon: "folder-plus" as const,
         action: () => askNewFolder(node),
+      },
+      {
+        labelKey: "files-upload",
+        icon: "upload" as const,
+        action: () => void uploadInto(node),
       },
     );
 
@@ -2639,6 +3017,7 @@ ${entryText}`,
     details: t("workspace-tab-details"),
     pdf: t("workspace-tab-pdf"),
     history: t("workspace-tab-history"),
+    review: t("workspace-tab-review"),
     ...Object.fromEntries(
       pluginViews.map((view) => [view.tab, t(view.titleKey)]),
     ),
@@ -2898,9 +3277,67 @@ ${entryText}`,
     // The same path the clipboard paste takes, so a picture from a plugin
     // lands where a pasted one does and is named the same way.
     saveImage: (bytes: Uint8Array, type: string) => savePastedImage(bytes, type),
+    // A plugin recording a version names the files the buffer is made of, so
+    // what is on disk has to be what is on screen first.
+    saveDocument: async () => {
+      if (!project) return [];
+      if (joined) {
+        await save();
+        return [...joinedFiles.keys()];
+      }
+      if (!currentFile) return [];
+      if (dirty) {
+        await ipc.writeFile(project.root, currentFile, docText);
+        dirty = false;
+      }
+      return [currentFile];
+    },
+    openFile: (path: string) => openFile(path),
+    currentFile: () => currentFile ?? null,
+    isJoined: () => joined,
   });
 
   let commands = $state<ReturnType<PluginRuntime["availableCommands"]>>([]);
+
+  /** The right-click menu on a cited work, while it is open. */
+  let citationMenu = $state<{ x: number; y: number; items: MenuItem[] } | null>(
+    null,
+  );
+
+  /**
+   * What plugins offer for a cited work, asked when the menu opens.
+   *
+   * An action that cannot run right now is shown greyed out rather than left
+   * out, so "Show in Zotero" is still findable while Zotero is closed. A
+   * plugin whose availability check fails counts as unavailable, not as a
+   * menu that never opens.
+   */
+  async function openCitationMenu(key: string, x: number, y: number) {
+    const offered = runtime.citationActions;
+    if (offered.length === 0) return;
+    const items = await Promise.all(
+      offered.map(async ({ action }) => {
+        let available = true;
+        try {
+          available = (await action.isAvailable?.(key)) ?? true;
+        } catch {
+          available = false;
+        }
+        return {
+          labelKey: action.labelKey,
+          disabled: !available,
+          action: async () => {
+            try {
+              await action.run(key);
+            } catch (error) {
+              showNotice(String(error));
+            }
+          },
+        } satisfies MenuItem;
+      }),
+    );
+    citationMenu = { x, y, items };
+  }
 
   /**
    * Everything the palette can run: yaz's own commands and the plugins'.
@@ -3058,6 +3495,13 @@ ${entryText}`,
               action: () => openProjectAt(entry.root),
             }))
           : [{ labelKey: "menu-file-no-recent", disabled: true }],
+    },
+    {
+      labelKey: "files-download-project",
+      icon: "download" as const,
+      group: "group-project",
+      action: () => void downloadProject(),
+      disabled: !project,
     },
     {
       labelKey: "menu-file-close-project",
@@ -3286,6 +3730,7 @@ ${entryText}`,
                   "tasks",
                   "details",
                   "history",
+                  "review",
                 ] as TabId[]
               ).map(
                 (tab) => ({ tab, labelKey: `workspace-tab-${tab}` }),
@@ -3389,6 +3834,28 @@ ${entryText}`,
                   ]),
             ]
           : []),
+        // An AI agent working on this paper (ADR-0038). Core rather than a
+        // plugin's: the connection is yaz's own MCP server, and the rules an
+        // agent cannot get past — no \proofed, no writing without permission —
+        // are held in the Rust process.
+        {
+          labelKey: mcp.running ? "connections-ai-disconnect" : "connections-ai-connect",
+          icon: "plug" as const,
+          group: "connections-ai-group",
+          dot: (mcp.running ? "live" : "off") as Health,
+          disabled: connectionsBusy || (!mcp.running && !project),
+          action: () => void switchAi(),
+        },
+        {
+          labelKey: mcp.writeAllowed
+            ? "connections-ai-forbid-writing"
+            : "connections-ai-allow-writing",
+          icon: "pencil" as const,
+          group: "connections-ai-group",
+          dot: (mcp.writeAllowed ? "live" : "off") as Health,
+          disabled: !mcp.running,
+          action: () => void switchAiWriting(),
+        },
         {
           labelKey: "connections-obsidian",
           icon: "folder" as const,
@@ -3696,6 +4163,7 @@ ${entryText}`,
               labelKey: "ribbon-doc-title",
               icon: "heading" as const,
               value: properties.title,
+              locked: lockedHint(meta.title),
               onchange: (value: string) => changeProperty("title", value),
             },
             {
@@ -3703,6 +4171,7 @@ ${entryText}`,
               labelKey: "ribbon-doc-author",
               icon: "person" as const,
               value: properties.author,
+              locked: lockedHint(meta.author),
               onchange: (value: string) => changeProperty("author", value),
             },
             {
@@ -3710,6 +4179,7 @@ ${entryText}`,
               labelKey: "ribbon-doc-date",
               icon: "calendar" as const,
               choice: documentDate,
+              locked: lockedHint(meta.date),
               formatted:
                 documentDate.kind === "on"
                   ? formatDate(documentDate.iso, properties.language)
@@ -3727,6 +4197,7 @@ ${entryText}`,
               labelKey: "settings-document-locale",
               icon: "globe" as const,
               value: properties.language,
+              locked: lockedHint(meta.language),
               options: [
                 { value: "", label: t("status-language-unset") },
                 ...LANGUAGES.map((language) => ({
@@ -3735,6 +4206,59 @@ ${entryText}`,
                 })),
               ],
               onchange: (value: string) => changeProperty("language", value),
+            },
+          ],
+        },
+      ],
+    },
+    {
+      // Reviewing, where somebody who learnt Word or Overleaf looks for it.
+      id: "review",
+      labelKey: "ribbon-review",
+      groups: [
+        {
+          titleKey: "ribbon-review",
+          controls: [
+            {
+              kind: "action" as const,
+              labelKey: "review-suggesting",
+              icon: "suggest" as const,
+              checked: suggesting,
+              disabled: !canFormat,
+              onclick: toggleSuggesting,
+            },
+            {
+              kind: "action" as const,
+              labelKey: "review-add-comment",
+              icon: "comment" as const,
+              disabled: !canFormat,
+              onclick: addComment,
+            },
+            {
+              kind: "action" as const,
+              labelKey: "review-accept-all",
+              icon: "check" as const,
+              disabled: !canFormat,
+              onclick: () => decideAll(true),
+            },
+            {
+              kind: "action" as const,
+              labelKey: "review-reject-all",
+              icon: "close" as const,
+              disabled: !canFormat,
+              onclick: () => decideAll(false),
+            },
+            {
+              kind: "action" as const,
+              labelKey: "workspace-tab-review",
+              icon: "list" as const,
+              checked: layoutTree.isOpen(layout, "review"),
+              onclick: () => {
+                if (compact) showTab("review");
+                else if (!layoutTree.isOpen(layout, "review")) {
+                  updateLayout(layoutTree.openTab(layout, "review"));
+                }
+              },
             },
           ],
         },
@@ -3836,18 +4360,6 @@ ${entryText}`,
 
   const selectedEngineInfo = $derived(engines.find((e) => e.id === selectedEngine) ?? null);
 
-  /**
-   * What yaz can be driven by, and what is driving it.
-   *
-   * Held rather than derived: the server is a live thing, and asking Rust each
-   * time the dialog rendered would put an IPC call in a reactive expression.
-   */
-  let mcp = $state<ipc.McpStatus>({
-    running: false,
-    address: null,
-    token: null,
-    tools: 0,
-  });
 
   /** The bundled plugins, as Rust reported them at startup. */
   let plugins = $state<ipc.CorePlugin[]>([]);
@@ -3860,6 +4372,48 @@ ${entryText}`,
 
   /** A directory a plugin is being developed in, if the user picked one. */
   let developmentPlugin = $state<string | null>(null);
+
+  /**
+   * Connect or disconnect an AI agent for the open paper (ADR-0038).
+   *
+   * Connecting starts the MCP server and writes the paper folder's
+   * `.mcp.json`, so an agent started there (Claude Code) finds this window
+   * with no setup. Disconnecting takes writing away first, then the file, then
+   * the server — in that order, so there is no moment where an agent could
+   * still write but the author thinks it is gone.
+   */
+  async function switchAi(): Promise<void> {
+    connectionsBusy = true;
+    try {
+      if (mcp.running) {
+        mcp = await ipc.mcpSetWriteAllowed(false);
+        await ipc.mcpForgetClientConfig();
+        await switchMcp(false);
+        showNotice(t("connections-ai-disconnected"));
+      } else {
+        await switchMcp(true);
+        if (!mcp.running) return;
+        const file = await ipc.mcpWriteClientConfig();
+        showNotice(t("connections-ai-connected", { file }));
+      }
+    } catch (error) {
+      failure = String(error);
+    } finally {
+      connectionsBusy = false;
+    }
+  }
+
+  /** Allow the connected agent to write marked text, or take that back. */
+  async function switchAiWriting(): Promise<void> {
+    try {
+      mcp = await ipc.mcpSetWriteAllowed(!mcp.writeAllowed);
+      showNotice(
+        t(mcp.writeAllowed ? "connections-ai-writing-allowed" : "connections-ai-writing-forbidden"),
+      );
+    } catch (error) {
+      failure = String(error);
+    }
+  }
 
   /** Switch the MCP server on or off, and remember what happened. */
   async function switchMcp(on: boolean): Promise<void> {
@@ -4532,6 +5086,7 @@ ${entryText}`,
         "com.yaz.learn": LearnPlugin,
         "com.yaz.latex-packages": LatexPackagesPlugin,
         "com.yaz.todoist": TodoistPlugin,
+        "com.yaz.ai": AiWritingPlugin,
       })
       .then(() => {
         // What the plugins offered, handed to the registry once they have all
@@ -4589,8 +5144,32 @@ ${entryText}`,
     }
   }
 
+  /**
+   * Where a folder picker for a project starts: beside the project open now,
+   * else beside the one opened last — so the papers folder, not wherever yaz
+   * was started from.
+   */
+  async function projectStartFolder(): Promise<{ defaultPath?: string }> {
+    let root = project?.root;
+    if (!root) {
+      try {
+        root = (await ipc.recentProjects())[0]?.root;
+      } catch {
+        root = undefined;
+      }
+    }
+    if (!root) return {};
+    const trimmed = root.replace(/[\\/]+$/, "");
+    const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+    return { defaultPath: cut > 0 ? trimmed.slice(0, cut) : trimmed };
+  }
+
   async function chooseProject() {
-    const picked = await open({ directory: true, multiple: false });
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      ...(await projectStartFolder()),
+    });
     if (typeof picked !== "string") return;
     await openProjectAt(picked);
   }
@@ -4649,6 +5228,7 @@ ${entryText}`,
       void showExistingBuild(info.root);
       await startSession(info.root);
       await openFile(info.entry);
+      void loadProjectTexts();
 
       // A document that is several files opens as several files joined.
       //
@@ -5183,6 +5763,7 @@ ${entryText}`,
         failure = t("collab-flush-failed", { error: describeError(error) });
         return false;
       }
+      void loadProjectTexts();
       if (vcs?.enabled) await recordVersion();
       return true;
     }
@@ -5203,6 +5784,7 @@ ${entryText}`,
       }
       joinedDirty = new Set();
       dirty = false;
+      void loadProjectTexts();
       if (vcs?.enabled) await recordVersion();
       return true;
     }
@@ -5210,6 +5792,7 @@ ${entryText}`,
     if (!currentFile || !dirty) return true;
     await writeText(project.root, currentFile, docText);
     dirty = false;
+    void loadProjectTexts();
     // Recording is part of saving when it is switched on. A save with no edits
     // records nothing, so this does not fill the history with empty versions.
     if (vcs?.enabled) await recordVersion();
@@ -5312,6 +5895,8 @@ ${entryText}`,
         latex={currentFormat === "latex"}
         onPasteImage={currentFormat === "latex" ? savePastedImage : undefined}
         onRequirePackage={(name) => void ensurePackage(name)}
+        reviewing={{ suggesting, author: reviewAuthor }}
+        onReply={replyTo}
       />
     {:else if currentFile}
       <p class="empty">{t("editor-loading")}</p>
@@ -5332,6 +5917,7 @@ ${entryText}`,
         ontoggle={toggleFolder}
         onopen={openFile}
         oncontext={(node, x, y) => (fileMenu = { node, x, y })}
+        ondropfiles={(node, files) => void uploadInto(node, files)}
         presence={filePresence}
       />
     {/if}
@@ -5375,9 +5961,29 @@ ${entryText}`,
       }}
       onexplain={(key) => void explainCitation(key)}
       onselect={showCitationDetail}
+      oncontext={(key, x, y) => void openCitationMenu(key, x, y)}
     />
   {:else if tab === "details"}
     <Details {detail} />
+  {:else if tab === "review"}
+    <Review
+      rows={reviewList.rows}
+      names={reviewList.names}
+      colours={reviewList.colours}
+      {suggesting}
+      canReview={canFormat}
+      ontogglesuggest={toggleSuggesting}
+      oncomment={addComment}
+      onaccept={(item) => decide(item, true)}
+      onreject={(item) => decide(item, false)}
+      onresolve={resolveThread}
+      onreply={replyTo}
+      onall={decideAll}
+      ongo={(item) => {
+        showTab("editor");
+        editorComponent?.goToOffset(item.argFrom);
+      }}
+    />
   {:else if tab === "tasks"}
     <Tasks
       hasProject={project !== null}
@@ -5407,6 +6013,15 @@ ${entryText}`,
     />
   {/if}
 {/snippet}
+
+{#if citationMenu}
+  <ContextMenu
+    items={citationMenu.items}
+    x={citationMenu.x}
+    y={citationMenu.y}
+    onclose={() => (citationMenu = null)}
+  />
+{/if}
 
 {#if fileMenu}
   <ContextMenu
@@ -5452,7 +6067,11 @@ ${entryText}`,
   <NewProject
     failure={newProjectFailure}
     onbrowse={async () => {
-      const picked = await open({ directory: true, multiple: false });
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        ...(await projectStartFolder()),
+      });
       return typeof picked === "string" ? picked : null;
     }}
     oncreate={(parent, name, kind) => void createProject(parent, name, kind)}
@@ -5608,6 +6227,20 @@ ${entryText}`,
       sections={settingsSections}
       initial={settingsSection}
       onclose={() => (settingsOpen = false)}
+    />
+  {/if}
+
+  {#if reviewPrompt}
+    <Prompt
+      titleKey={reviewPrompt.titleKey}
+      placeholderKey={reviewPrompt.placeholderKey}
+      initial={reviewPrompt.initial}
+      onsubmit={(value) => {
+        const pending = reviewPrompt;
+        reviewPrompt = null;
+        const text = value?.trim();
+        if (pending && text) pending.onvalue(text);
+      }}
     />
   {/if}
 

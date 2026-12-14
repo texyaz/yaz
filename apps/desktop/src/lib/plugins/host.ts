@@ -29,6 +29,7 @@
 
 import type {
   App,
+  CitationAction,
   Command,
   Detail,
   EditorApi,
@@ -106,6 +107,24 @@ export interface HostContext {
    * cannot include — in which case the shell has already said so.
    */
   saveImage(bytes: Uint8Array, type: string): Promise<string | null>;
+  /**
+   * Write the open document to disk and answer which project files it is
+   * made of — one, or several when the project is edited joined (ADR-0020).
+   * Empty when nothing is open.
+   */
+  saveDocument(): Promise<string[]>;
+  /** Open a project-relative file in the editor (or go to it, joined). */
+  openFile(path: string): Promise<void>;
+  /** The project-relative file in the editor, or null. */
+  currentFile(): string | null;
+  /** Whether the editor holds the joined document (ADR-0020). */
+  isJoined(): boolean;
+}
+
+/** Something a plugin offered to do with a cited work. */
+export interface RegisteredCitationAction {
+  pluginId: string;
+  action: CitationAction;
 }
 
 /** A text format a plugin contributed, and who contributed it. */
@@ -244,6 +263,8 @@ export class PluginRuntime {
    * plugin cannot make itself the one in use.
    */
   readonly taskProviders: RegisteredTaskProvider[] = [];
+  /** What plugins offered on a cited work's right-click menu. */
+  readonly citationActions: RegisteredCitationAction[] = [];
   private readonly loaded = new Map<string, Plugin>();
   /** Stops a second `start()` adding a second listener for the same events. */
   private listening = false;
@@ -441,6 +462,10 @@ export class PluginRuntime {
       });
     };
 
+    plugin.registerCitationAction = function registerCitationAction(action) {
+      runtime.citationActions.push({ pluginId, action });
+    };
+
     plugin.registerLatexVocabulary = function registerLatexVocabulary(
       vocabulary,
     ) {
@@ -577,6 +602,9 @@ export class PluginRuntime {
             mount: factory,
           });
         },
+        openFile: (path: string) => context.openFile(path),
+        currentFile: () => context.currentFile(),
+        isJoined: () => context.isJoined(),
       },
 
       fs: {
@@ -694,6 +722,60 @@ export class PluginRuntime {
         refresh: () => ipc.zoteroReconnect(pluginId),
         isInstalled: () => ipc.zoteroInstalled(pluginId),
         launch: () => ipc.zoteroLaunch(pluginId),
+        reveal: (citationKey: string) =>
+          ipc.zoteroReveal(pluginId, citationKey),
+        revealAnnotation: (
+          annotationKeys: string[],
+          citationKey: string | null = null,
+        ) =>
+          ipc.zoteroRevealAnnotation(
+            pluginId,
+            annotationKeys,
+            citationKey,
+            // The window's project, whose yaz.toml may name a reader for
+            // PDFs that are not on this machine (ADR-0037).
+            context.project()?.root ?? null,
+          ),
+        highlight: (annotationKey: string) =>
+          ipc.zoteroHighlight(pluginId, annotationKey),
+      },
+
+      journal: {
+        append: (entry: Record<string, unknown>) =>
+          ipc.pluginJournalAppend(pluginId, entry),
+        read: async <T>(limit?: number) =>
+          (await ipc.pluginJournalRead(pluginId, limit)) as T[],
+      },
+
+      vcs: {
+        async commit(message: string, paths: string[]) {
+          const open = context.project();
+          if (!open) throw new Error("no project is open");
+          const made = await ipc.pluginVcsCommit(
+            pluginId,
+            open.root,
+            message,
+            paths,
+          );
+          return made
+            ? { id: made.id, shortId: made.shortId, summary: made.summary }
+            : null;
+        },
+        async commitDocument(message: string) {
+          const files = await context.saveDocument();
+          const open = context.project();
+          if (files.length === 0 || !open)
+            throw new Error("no document is open");
+          const made = await ipc.pluginVcsCommit(
+            pluginId,
+            open.root,
+            message,
+            files,
+          );
+          return made
+            ? { id: made.id, shortId: made.shortId, summary: made.summary }
+            : null;
+        },
       },
 
       obsidian: {
