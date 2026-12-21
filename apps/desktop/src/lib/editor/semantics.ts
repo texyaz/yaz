@@ -247,6 +247,13 @@ export interface Target {
    * no catalogue of the interface's can know it.
    */
   name?: string;
+  /**
+   * The heading command it belongs to, without the backslash, for a heading.
+   *
+   * What a `\cref` calls it depends on it: a chapter is "Kapitel" and a
+   * section "Abschnitt", though both are headings.
+   */
+  heading?: string;
   /** Where to go when the reference is clicked. */
   at: number;
 }
@@ -284,6 +291,15 @@ export function targets(
   captions: readonly Occurrence[],
 ): Map<string, Target> {
   const numbers = sectionNumbers(headings);
+  // Parts have a counter of their own, printed in Roman numerals by every
+  // standard class: `\cref` to the second part prints "Teil II".
+  const partNumbers = new Map<number, string>();
+  let parts = 0;
+  for (const heading of headings) {
+    if (heading.level !== 0 || heading.starred) continue;
+    parts += 1;
+    partNumbers.set(heading.from, romanNumeral(parts));
+  }
   const found = new Map<string, Target>();
 
   // Float counters run separately from the section counters, and in the
@@ -335,9 +351,12 @@ export function targets(
     const heading = lastHeadingBefore(headings, label.from);
     found.set(label.key, {
       key: label.key,
-      number: heading ? (numbers.get(heading.from) ?? null) : null,
+      number: heading
+        ? (numbers.get(heading.from) ?? partNumbers.get(heading.from) ?? null)
+        : null,
       title: heading ? plainText(heading.title) : "",
       kind: heading ? "heading" : "unknown",
+      ...(heading ? { heading: heading.command } : {}),
       at: heading ? heading.titleFrom : label.from,
     });
   }
@@ -553,6 +572,156 @@ function romanNumeral(value: number): string {
     }
   }
   return out;
+}
+
+/** The document languages whose words for references this knows. */
+export type ReferenceLanguage = "de" | "en";
+
+/** What `cleveref` prints for each kind of target: singular and plural. */
+const REFERENCE_WORDS: Record<
+  ReferenceLanguage,
+  Record<string, readonly [string, string]>
+> = {
+  de: {
+    part: ["Teil", "Teile"],
+    chapter: ["Kapitel", "Kapitel"],
+    section: ["Abschnitt", "Abschnitte"],
+    paragraph: ["Absatz", "Absätze"],
+    appendix: ["Anhang", "Anhänge"],
+    figure: ["Abbildung", "Abbildungen"],
+    table: ["Tabelle", "Tabellen"],
+    equation: ["Gleichung", "Gleichungen"],
+  },
+  en: {
+    part: ["part", "parts"],
+    chapter: ["chapter", "chapters"],
+    section: ["section", "sections"],
+    paragraph: ["paragraph", "paragraphs"],
+    appendix: ["appendix", "appendices"],
+    figure: ["figure", "figures"],
+    table: ["table", "tables"],
+    equation: ["equation", "equations"],
+  },
+};
+
+/** How `cleveref` joins a list in each language: between, and before the last. */
+export const REFERENCE_CONJUNCTIONS: Record<
+  ReferenceLanguage,
+  { between: string; last: string; pair: string }
+> = {
+  de: { between: ", ", last: " und ", pair: " und " },
+  en: { between: ", ", last: " and ", pair: " and " },
+};
+
+/** What the references in a document call things, read from its preamble. */
+export interface ReferenceNames {
+  /** The document's language, where it says; null when it does not. */
+  language: ReferenceLanguage | null;
+  /**
+   * The document's own words, by counter: `\crefname{hypothesis}{Hypothese}{Hypothesen}`.
+   */
+  own: Map<string, readonly [string, string]>;
+}
+
+/** The language a name in `babel`'s or `cleveref`'s options stands for. */
+function languageOf(option: string): ReferenceLanguage | null {
+  if (/^(n?german|austrian|naustrian|swissgerman|nswissgerman)$/.test(option))
+    return "de";
+  if (
+    /^(english|british|american|usenglish|ukenglish|australian|canadian|newzealand)$/i.test(
+      option,
+    )
+  )
+    return "en";
+  return null;
+}
+
+/**
+ * The words a document's references print, as `cleveref` would choose them.
+ *
+ * The language is the document's, not the interface's: a German thesis edited
+ * in an English interface still prints "Kapitel 2". `cleveref`'s own option
+ * decides it where given; otherwise `babel`'s, where the last language named is
+ * the main one.
+ */
+export function referenceNames(text: string): ReferenceNames {
+  const preamble = text.slice(0, Math.min(text.length, 65536));
+  const options = (pkg: string): string[] => {
+    const found = new RegExp(
+      `\\\\usepackage\\s*\\[([^\\]]*)\\]\\s*\\{[^}]*\\b${pkg}\\b[^}]*\\}`,
+    ).exec(preamble);
+    return found ? found[1]!.split(",").map((option) => option.trim()) : [];
+  };
+  const pick = (list: string[]): ReferenceLanguage | null => {
+    let language: ReferenceLanguage | null = null;
+    for (const option of list) language = languageOf(option) ?? language;
+    return language;
+  };
+
+  const own = new Map<string, readonly [string, string]>();
+  for (const match of text.matchAll(
+    /\\crefname\s*\{([^}]*)\}\s*\{([^}]*)\}\s*\{([^}]*)\}/g,
+  )) {
+    own.set(match[1]!.trim(), [match[2]!.trim(), match[3]!.trim()]);
+  }
+
+  return {
+    language:
+      pick(options("cleveref")) ??
+      pick(options("babel")) ??
+      pick(options("polyglossia")),
+    own,
+  };
+}
+
+/**
+ * What a reference calls its target, singular and plural, in the document's
+ * words — or null when the document's language is not known, and the
+ * interface's words are the best there is.
+ */
+export function referenceWord(
+  target: Target,
+  names: ReferenceNames,
+): readonly [string, string] | null {
+  // A statement the document declared names itself; its plural is whatever
+  // `\crefname` gave alongside the same singular.
+  if (target.name) {
+    for (const words of names.own.values()) {
+      if (words[0] === target.name) return words;
+    }
+    return [target.name, target.name];
+  }
+  const counter =
+    target.kind === "heading"
+      ? headingCounter(target.heading)
+      : target.kind === "unknown"
+        ? null
+        : target.kind;
+  if (!counter) return null;
+  const own = names.own.get(counter);
+  if (own) return own;
+  return names.language
+    ? (REFERENCE_WORDS[names.language][counter] ?? null)
+    : null;
+}
+
+/** The counter a heading command steps, by `cleveref`'s name for it. */
+function headingCounter(command: string | undefined): string | null {
+  switch (command) {
+    case "part":
+      return "part";
+    case "chapter":
+      return "chapter";
+    case "section":
+    case "subsection":
+    case "subsubsection":
+      return "section";
+    case "paragraph":
+    case "subparagraph":
+      return "paragraph";
+    default:
+      return command ? "section" : null;
+  }
 }
 
 /**

@@ -165,6 +165,54 @@ describe("the document's own environments", () => {
   });
 });
 
+describe("references to several targets", () => {
+  const german = `${B}usepackage[english,ngerman]{babel}\n${B}usepackage[ngerman]{cleveref}`;
+  const chapters =
+    `${B}chapter{Eins}\n${B}label{ch:a}\n${B}chapter{Zwei}\n${B}label{ch:b}\n` +
+    `${B}section{Drei}\n${B}label{sec:c}\n\n`;
+
+  it("draws each target, as cleveref lists them, in the document's words", () => {
+    const view = mount(
+      german,
+      chapters + `Siehe ${B}cref{ch:a,ch:b} und ${B}cref{sec:c}.`,
+    );
+    const seen = visible(view);
+    expect(seen).toContain("Siehe Kapitel 1 und 2 und Abschnitt 2.1.");
+    expect(view.contentDOM.querySelector(".cm-yaz-unresolved")).toBeNull();
+  });
+
+  it("numbers parts in Roman numerals and names them in the plural", () => {
+    const view = mount(
+      german,
+      `${B}part{A}\n${B}label{part:a}\n${B}part{B}\n${B}label{part:b}\n` +
+        `${B}part{C}\n${B}label{part:c}\n\nDie ${B}cref{part:a,part:b,part:c} messen.`,
+    );
+    expect(visible(view)).toContain("Die Teile I, II und III messen.");
+  });
+
+  it("marks only the key that names nothing", () => {
+    const view = mount(german, chapters + `Siehe ${B}cref{ch:a,nowhere}.`);
+    expect(visible(view)).toContain("Siehe Kapitel 1 und nowhere.");
+    const unresolved = [
+      ...view.contentDOM.querySelectorAll(
+        ".cm-yaz-reference .cm-yaz-unresolved",
+      ),
+    ].map((node) => node.textContent);
+    expect(unresolved).toEqual(["nowhere"]);
+  });
+
+  it("follows the document's own name for a kind, in the plural too", () => {
+    const view = mount(
+      `${german}\n${B}declaretheorem[name=Hypothese]{hypothesis}\n` +
+        `${B}crefname{hypothesis}{Hypothese}{Hypothesen}`,
+      `${B}begin{hypothesis}\n${B}label{hyp:a}\nEins.\n${B}end{hypothesis}\n\n` +
+        `${B}begin{hypothesis}\n${B}label{hyp:b}\nZwei.\n${B}end{hypothesis}\n\n` +
+        `Die Frage der ${B}cref{hyp:a,hyp:b}.`,
+    );
+    expect(visible(view)).toContain("Die Frage der Hypothesen 1 und 2.");
+  });
+});
+
 describe("conditionals", () => {
   const body =
     `Weimar\n${B}if${B}relax${B}detokenize${B}expandafter{${B}date}${B}relax${B}else\n` +

@@ -1526,6 +1526,115 @@ pub fn locate_in_source(
     }))
 }
 
+/// Where in the PDF a line of the source was typeset.
+#[derive(Debug, Serialize)]
+pub struct PdfLocation {
+    /// One-based page number.
+    page: u32,
+    /// PDF points from the left edge of the page.
+    x: f64,
+    /// PDF points from the top edge of the page.
+    y: f64,
+}
+
+/// Forward search: where a line of a project file was typeset in the PDF.
+///
+/// `relative_path` is project-relative and `line` one-based. Returns nothing
+/// when the database is missing or the line left no record — the file is not
+/// part of the document, or the compile is older than the line.
+#[tauri::command]
+pub fn locate_in_pdf(
+    root: String,
+    synctex_path: String,
+    relative_path: String,
+    line: u32,
+) -> Result<Option<PdfLocation>> {
+    let Ok(database) = yaz_compile::synctex::SyncTex::load(Utf8Path::new(&synctex_path)) else {
+        return Ok(None);
+    };
+    let root = Utf8PathBuf::from(root);
+    let wanted = lexical(&root.join(&relative_path));
+    // The engine records each input as it opened it: absolute, relative to the
+    // root, or with a `./` in front. All of them name the same file.
+    let found = database.find(
+        |recorded| {
+            let absolute = if recorded.is_absolute() {
+                recorded.to_owned()
+            } else {
+                root.join(recorded)
+            };
+            lexical(&absolute) == wanted
+        },
+        line,
+    );
+    Ok(found.map(|spot| PdfLocation {
+        page: spot.page,
+        x: spot.x,
+        y: spot.y,
+    }))
+}
+
+/// A path with `.` dropped and `..` taken back, without asking the filesystem.
+fn lexical(path: &Utf8Path) -> Utf8PathBuf {
+    use camino::Utf8Component;
+    let mut out = Utf8PathBuf::new();
+    for component in path.components() {
+        match component {
+            Utf8Component::CurDir => {}
+            Utf8Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_str()),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod locate_in_pdf_tests {
+    use super::{lexical, locate_in_pdf};
+    use camino::Utf8Path;
+
+    #[test]
+    fn reads_paths_the_way_the_engine_wrote_them() {
+        assert_eq!(lexical(Utf8Path::new("/p/./parts/../a.tex")), "/p/a.tex");
+    }
+
+    #[test]
+    fn finds_a_line_in_a_file_recorded_with_a_dot() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let database = dir.path().join("main.synctex");
+        std::fs::write(
+            &database,
+            "SyncTeX Version:1\nInput:1:/p/main.tex\nInput:2:/p/./parts/a.tex\n\
+             Magnification:1000\nUnit:1\nX Offset:0\nY Offset:0\nContent:\n\
+             {1\n[1,1:0,0:100,100,0\n(2,3:4736286,9472573:1000,655360,0\n)\n]\n}1\n",
+        )
+        .expect("the database is written");
+
+        let found = locate_in_pdf(
+            "/p".into(),
+            database.to_string_lossy().into_owned(),
+            "parts/a.tex".into(),
+            3,
+        )
+        .expect("no error")
+        .expect("the line is found");
+        assert_eq!(found.page, 1);
+        assert!((found.x - 72.0).abs() < 0.01, "x = {}", found.x);
+        assert!((found.y - 134.0).abs() < 0.5, "y = {}", found.y);
+
+        let missing = locate_in_pdf(
+            "/p".into(),
+            database.to_string_lossy().into_owned(),
+            "parts/b.tex".into(),
+            3,
+        )
+        .expect("no error");
+        assert!(missing.is_none());
+    }
+}
+
 #[cfg(test)]
 mod file_kind_tests {
     use super::FileKind;

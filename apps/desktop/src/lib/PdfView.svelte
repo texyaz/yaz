@@ -55,10 +55,53 @@
     onclickpoint?: ((page: number, x: number, y: number) => void) | undefined;
     /** How many pages the document has, once it is known. */
     onpages?: ((pages: number) => void) | undefined;
+    /**
+     * A place to show: forward search from the source.
+     *
+     * A new object each time it is asked for, so asking for the same place
+     * twice scrolls there twice — the reader may have scrolled away since.
+     */
+    reveal?: { page: number; y: number } | null;
   }
 
-  let { data, name = null, stale = false, compiling = false, onclickpoint, onpages }: Props =
-    $props();
+  let {
+    data,
+    name = null,
+    stale = false,
+    compiling = false,
+    onclickpoint,
+    onpages,
+    reveal = null,
+  }: Props = $props();
+
+  let scroller: HTMLDivElement;
+  /** A place asked for before its page was drawn, shown once it is. */
+  let pending: { page: number; y: number } | null = null;
+
+  /**
+   * Scroll so that a point on a page sits a little below the top of the pane.
+   *
+   * Measured from the drawn page, like a click, because the page is laid out
+   * at whatever width the pane gives it.
+   */
+  function show(place: { page: number; y: number }): boolean {
+    const canvas = container?.querySelector<HTMLCanvasElement>(
+      `canvas.page[data-page="${place.page}"]`,
+    );
+    const height = Number(canvas?.dataset.height);
+    if (!canvas || !scroller || !height) return false;
+    const box = canvas.getBoundingClientRect();
+    const pane = scroller.getBoundingClientRect();
+    const at = box.top + (place.y / height) * box.height;
+    scroller.scrollTop += at - pane.top - 48;
+    return true;
+  }
+
+  $effect(() => {
+    const place = reveal;
+    if (!place) return;
+    pending = show(place) ? null : place;
+  });
 
   let container: HTMLDivElement;
   let renderError = $state<string | null>(null);
@@ -142,6 +185,7 @@
 
         container.replaceChildren(...rendered);
         onpages?.(doc.numPages);
+        if (pending && show(pending)) pending = null;
       } catch (error) {
         if (!cancelled) renderError = String(error);
       }
@@ -153,7 +197,7 @@
   });
 </script>
 
-<div class="pdf">
+<div class="pdf" bind:this={scroller}>
   <!--
     Named when it is not the compile's own output.
 

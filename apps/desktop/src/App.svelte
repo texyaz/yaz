@@ -982,6 +982,47 @@
   }
 
   /**
+   * Where the PDF should scroll to, after forward search found a place.
+   *
+   * A new object each time, so the same heading clicked twice scrolls twice.
+   */
+  let pdfReveal = $state<{ page: number; y: number } | null>(null);
+
+  /**
+   * Show in the PDF what an offset in the buffer was typeset as.
+   *
+   * Forward search, the other half of {@link jumpToSource}: the outline moves
+   * the source, and without this a PDF open beside it stayed on its page.
+   * Joined, the offset is first taken back to the file and line it came from,
+   * because that is what the SyncTeX database records.
+   */
+  async function revealInPdf(offset: number) {
+    const synctex = synctexFor(result, build);
+    if (!project || !synctex || pdfFile !== null) return;
+    let file = currentFile;
+    let text = docText;
+    let at = offset;
+    if (joined) {
+      const found = locate(liveSegments ?? [], offset);
+      if (!found) return;
+      file = found.file;
+      text = joinedFiles.get(found.file) ?? "";
+      at = found.offset;
+    }
+    if (!file) return;
+    let line = 1;
+    for (let i = text.indexOf("\n"); i !== -1 && i < at; i = text.indexOf("\n", i + 1)) {
+      line += 1;
+    }
+    try {
+      const place = await ipc.locateInPdf(project.root, synctex, file, line);
+      if (place) pdfReveal = { page: place.page, y: place.y };
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /**
    * Put the cursor on a line of the open document.
    *
    * Offsets rather than a line API because the buffer is the `.tex` in both
@@ -5343,6 +5384,7 @@ ${entryText}`,
       compiling={busy}
       onclickpoint={pdfFile === null ? jumpToSource : undefined}
       onpages={(n) => (pdfPages = n)}
+      reveal={pdfReveal}
     />
   {:else if tab === "outline"}
     <Outline
@@ -5354,6 +5396,7 @@ ${entryText}`,
         // views — so this works identically in rich text.
         editorApi?.revealRange(heading.titleFrom, heading.titleTo);
         showTab("editor");
+        void revealInPdf(heading.from);
       }}
     />
   {:else if tab === "search"}

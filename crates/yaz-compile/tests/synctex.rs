@@ -132,3 +132,42 @@ fn has_nothing_to_say_about_an_empty_database() {
     let parsed = SyncTex::parse("SyncTeX Version:1\nContent:\n").expect("it parses");
     assert_eq!(parsed.locate(1, 0.0, 0.0), None);
 }
+
+/// Where a line of `probe.tex` was typeset, or `None`.
+fn spot_of(line: u32) -> Option<(u32, f64)> {
+    fixture()
+        .find(|path| path.as_str().ends_with("probe.tex"), line)
+        .map(|spot| (spot.page, spot.y))
+}
+
+#[test]
+fn finds_where_a_line_was_typeset() {
+    // Forward search is the inverse of the clicks above: the line a click at
+    // y = 85 answers with is typeset around y = 85.
+    let (page, y) = spot_of(5).expect("line 5 is typeset");
+    assert_eq!(page, 1);
+    assert!((60.0..=90.0).contains(&y), "line 5 at y = {y}");
+
+    let (page, y) = spot_of(8).expect("line 8 is typeset");
+    assert_eq!(page, 1);
+    assert!((200.0..=250.0).contains(&y), "line 8 at y = {y}");
+
+    assert_eq!(
+        spot_of(10).map(|(page, _)| page),
+        Some(2),
+        "the second page"
+    );
+}
+
+#[test]
+fn has_nothing_to_say_after_the_last_typeset_line() {
+    assert_eq!(spot_of(40), None);
+}
+
+#[test]
+fn has_nothing_to_say_about_a_file_that_was_not_an_input() {
+    assert_eq!(
+        fixture().find(|path| path.as_str().ends_with("other.tex"), 5),
+        None
+    );
+}

@@ -1,5 +1,5 @@
 //! Reading the SyncTeX database, to get from a place in the PDF back to a
-//! place in the source.
+//! place in the source, and from a place in the source forward to the PDF.
 //!
 //! # Why this is written here rather than linked
 //!
@@ -68,6 +68,17 @@ pub struct Location {
     pub file: Utf8PathBuf,
     /// One-based line number.
     pub line: u32,
+}
+
+/// A place in the PDF, as SyncTeX knows it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    /// One-based page number.
+    pub page: u32,
+    /// PDF points from the left edge of the page.
+    pub x: f64,
+    /// PDF points from the top edge of the page, to the top of the material.
+    pub y: f64,
 }
 
 /// What kind of thing a record describes.
@@ -283,6 +294,58 @@ impl SyncTex {
             .filter(|(_, record)| record.parent == parent && record.kind == kind)
             .min_by(|a, b| a.1.distance(h, v).total_cmp(&b.1.distance(h, v)))
             .map(|(index, _)| index)
+    }
+
+    /// Where a line of a source file was typeset: forward search.
+    ///
+    /// `is_file` says which of the recorded input paths is the file asked
+    /// about, since the engine records them as it opened them and only the
+    /// caller knows the root they are relative to.
+    ///
+    /// The line itself where it left any record, otherwise the nearest later
+    /// line of the same file that did: a heading's line usually records, but
+    /// a line holding only a `\label` or a comment does not, and the material
+    /// right after it is where the reader wants to be taken. Of the records
+    /// for that line, the first page's topmost one, because a heading or a
+    /// paragraph is read from its top.
+    pub fn find(&self, is_file: impl Fn(&Utf8Path) -> bool, line: u32) -> Option<Spot> {
+        let tags: Vec<u32> = self
+            .inputs
+            .iter()
+            .filter(|(_, path)| is_file(path))
+            .map(|(tag, _)| *tag)
+            .collect();
+        if tags.is_empty() {
+            return None;
+        }
+
+        // The line to look for: the asked one, or the nearest later one that
+        // left a record.
+        let best = self
+            .pages
+            .values()
+            .flatten()
+            .filter(|record| tags.contains(&record.tag) && record.line >= line)
+            .map(|record| record.line)
+            .min()?;
+
+        let mut pages: Vec<&u32> = self.pages.keys().collect();
+        pages.sort_unstable();
+        for page in pages {
+            let top = self.pages[page]
+                .iter()
+                .filter(|record| tags.contains(&record.tag) && record.line == best)
+                .map(|record| (record.h, record.v - record.height))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((h, v)) = top {
+                return Some(Spot {
+                    page: *page,
+                    x: (h * self.unit + self.x_offset) / SP_PER_PDF_POINT,
+                    y: (v * self.unit + self.y_offset) / SP_PER_PDF_POINT,
+                });
+            }
+        }
+        None
     }
 
     /// The files the document was built from, by tag.

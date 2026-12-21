@@ -35,13 +35,16 @@ import {
   metadataUses,
   settingCommands,
   quotationMarks,
+  REFERENCE_CONJUNCTIONS,
+  referenceNames,
+  referenceWord,
   sectionNumbers,
   semantics,
   silentCommands,
   spacings,
   targets,
 } from "./semantics";
-import type { Occurrence, Target } from "./semantics";
+import type { Occurrence, ReferenceNames, Target } from "./semantics";
 import { braceCommands, environments, headings } from "./structure";
 import type { Environment } from "./structure";
 import { environmentRenderingOf, environmentsOfKind } from "./vocabulary";
@@ -119,6 +122,12 @@ export const followCitation = Facet.define<
   combine: (values) => values[0] ?? null,
 });
 
+/** One key of a reference, and what it names where the document says. */
+interface Referred {
+  key: string;
+  target: Target | undefined;
+}
+
 /**
  * A reference drawn as what it refers to.
  *
@@ -126,53 +135,78 @@ export const followCitation = Facet.define<
  * itself where the document defines neither — marked as unresolved, because a
  * reference that looks right and points nowhere is worse than one that says it
  * is broken.
+ *
+ * `\cref{a,b,c}` names several targets in one command, and is drawn the way
+ * `cleveref` prints it: "Kapitel 2 und 3", each number following to its own
+ * target. Read as one key `a,b,c` it pointed nowhere.
  */
 class ReferenceWidget extends WidgetType {
   constructor(
     readonly command: string,
-    readonly key: string,
-    readonly target: Target | undefined,
+    readonly items: readonly Referred[],
+    readonly names: ReferenceNames,
   ) {
     super();
   }
 
   override eq(other: ReferenceWidget): boolean {
     return (
-      other.key === this.key &&
       other.command === this.command &&
-      other.target?.number === this.target?.number &&
-      other.target?.title === this.target?.title
+      other.names.language === this.names.language &&
+      other.items.length === this.items.length &&
+      other.items.every(
+        (item, i) =>
+          item.key === this.items[i]!.key &&
+          item.target?.number === this.items[i]!.target?.number &&
+          item.target?.title === this.items[i]!.target?.title &&
+          item.target?.name === this.items[i]!.target?.name,
+      )
     );
   }
 
-  /** What LaTeX would print here, as near as the buffer can say. */
-  private text(): string {
-    if (!this.target) return this.key;
-    if (this.command === "nameref") return this.target.title || this.key;
-    if (this.target.number) {
-      // `\autoref` and `\cref` print the kind before the number, which is the
-      // whole reason anyone uses them.
-      const named = this.command === "autoref" || this.command.endsWith("cref");
-      return named
-        ? `${this.target.name ?? t(`reference-kind-${this.target.kind}`)} ${this.target.number}`
-        : this.target.number;
-    }
-    return this.target.title || this.key;
+  /** Whether this command prints the kind of thing before the number. */
+  private named(): boolean {
+    // `\autoref` and `\cref` print the kind before the number, which is the
+    // whole reason anyone uses them.
+    return (
+      this.command === "autoref" || this.command.toLowerCase().endsWith("cref")
+    );
   }
 
-  override toDOM(view: EditorView): HTMLElement {
+  /** The word for a target, singular or plural, as this command prints it. */
+  private word(target: Target, plural: boolean): string {
+    const words = referenceWord(target, this.names);
+    const word = words
+      ? words[plural ? 1 : 0]
+      : (target.name ?? t(`reference-kind-${target.kind}`));
+    // `\Cref` and `\autoref` start with a capital; `\cref` in English does
+    // not, and German nouns always do.
+    const capital =
+      this.command === "Cref" || this.command === "autoref" || !words;
+    return capital && word ? word[0]!.toUpperCase() + word.slice(1) : word;
+  }
+
+  /** What LaTeX prints for one target on its own, without its kind. */
+  private bare(item: Referred): string {
+    const target = item.target;
+    if (!target) return item.key;
+    if (this.command === "nameref") return target.title || item.key;
+    return target.number || target.title || item.key;
+  }
+
+  /** A span for one target, which follows to it when clicked. */
+  private part(view: EditorView, item: Referred, text: string): HTMLElement {
     const node = document.createElement("span");
-    node.className = this.target
-      ? "cm-yaz-reference"
-      : "cm-yaz-reference cm-yaz-unresolved";
-    node.textContent = this.text();
-    node.title = this.target
-      ? describe(this.target)
-      : t("reference-undefined", { key: this.key });
+    node.textContent = text;
+    node.title = item.target
+      ? describe(item.target)
+      : t("reference-undefined", { key: item.key });
+    if (!item.target) node.className = "cm-yaz-unresolved";
 
     node.addEventListener("mousedown", (event) => {
       event.preventDefault();
-      const at = this.target?.at;
+      event.stopPropagation();
+      const at = item.target?.at;
       if (at === undefined) {
         // Nowhere to go, so the next best thing is the source of the reference
         // itself — which is what the author has to fix.
@@ -188,6 +222,51 @@ class ReferenceWidget extends WidgetType {
         });
       }
       view.focus();
+    });
+    return node;
+  }
+
+  override toDOM(view: EditorView): HTMLElement {
+    const node = document.createElement("span");
+    const resolved = this.items.every((item) => item.target);
+    node.className = resolved
+      ? "cm-yaz-reference"
+      : "cm-yaz-reference cm-yaz-unresolved";
+
+    // Runs of targets of the same kind share one word, in the plural when
+    // there are several: "Abschnitte 2 und 3, Abbildung 4".
+    const named = this.named();
+    const groups: { word: string | null; items: Referred[] }[] = [];
+    for (const item of this.items) {
+      const numbered = named && item.target?.number ? item.target : null;
+      const word = numbered ? this.word(numbered, false) : null;
+      const last = groups[groups.length - 1];
+      if (last && word !== null && last.word === word) last.items.push(item);
+      else groups.push({ word, items: [item] });
+    }
+
+    const conjunctions = REFERENCE_CONJUNCTIONS[this.names.language ?? "en"];
+    const join = (index: number, count: number): string =>
+      index === 0
+        ? ""
+        : index < count - 1
+          ? conjunctions.between
+          : count === 2
+            ? conjunctions.pair
+            : conjunctions.last;
+
+    groups.forEach((group, g) => {
+      node.append(join(g, groups.length));
+      const first = group.items[0]!;
+      if (group.word !== null) {
+        const word =
+          group.items.length > 1 ? this.word(first.target!, true) : group.word;
+        node.append(`${word} `);
+      }
+      group.items.forEach((item, i) => {
+        node.append(join(i, group.items.length));
+        node.append(this.part(view, item, this.bare(item)));
+      });
     });
     return node;
   }
@@ -898,6 +977,7 @@ export function semanticMarkup(pass: Pass): Meaning {
   const follow = pass.state.facet(followCitation);
   const resolve = pass.state.facet(imageSource);
   const marks = quotationMarks(pass.text);
+  const names = referenceNames(pass.text);
   const numbering = pass.state.facet(citationNumbering);
 
   // Figures, drawn as figures. Before the labels and captions inside them are
@@ -1003,8 +1083,12 @@ export function semanticMarkup(pass: Pass): Meaning {
       reference.to,
       new ReferenceWidget(
         reference.command,
-        reference.key,
-        targeted.get(reference.key),
+        reference.key
+          .split(",")
+          .map((key) => key.trim())
+          .filter(Boolean)
+          .map((key) => ({ key, target: targeted.get(key) })),
+        names,
       ),
     );
   }

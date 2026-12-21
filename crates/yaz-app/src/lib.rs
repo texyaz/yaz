@@ -184,6 +184,7 @@ pub fn install<R: tauri::Runtime>(
             commands::write_project_bytes,
             commands::read_artefact,
             commands::locate_in_source,
+            commands::locate_in_pdf,
             commands::report_ready,
             plugin_host::plugin_has_credential,
             plugin_host::plugin_set_credential,
