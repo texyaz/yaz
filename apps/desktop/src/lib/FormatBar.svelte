@@ -58,6 +58,10 @@
     oncolour: (colour: TextColour | null) => void;
     /** Take all the formatting off. */
     onclear: () => void;
+    /** Show the selection in the PDF; no button when there is no PDF to show. */
+    onpdf?: (() => void) | undefined;
+    /** Write a note for the agent about the selection (ADR-0042). */
+    onagent?: (() => void) | undefined;
     /**
      * The bar itself, so whoever places it can measure it.
      *
@@ -77,6 +81,8 @@
     onsize,
     oncolour,
     onclear,
+    onpdf,
+    onagent,
     element = $bindable(),
   }: Props = $props();
 
@@ -237,6 +243,30 @@
       <path d="M3 13h10M5 3h7l-4 7z" />
     </svg>
   </button>
+
+  {#if onpdf}
+    <button
+      type="button"
+      class="pdf"
+      title={t("format-show-in-pdf")}
+      aria-label={t("format-show-in-pdf")}
+      onclick={onpdf}
+    >
+      PDF
+    </button>
+  {/if}
+
+  {#if onagent}
+    <button
+      type="button"
+      class="agent"
+      title={t("format-note-for-agent")}
+      aria-label={t("format-note-for-agent")}
+      onclick={onagent}
+    >
+      ✦ {t("format-agent-short")}
+    </button>
+  {/if}
 </div>
 
 <style>
@@ -385,6 +415,19 @@
     inline-size: 100%;
     font-size: 0.8em;
     color: var(--yaz-text-muted);
+  }
+
+  .pdf {
+    font-size: var(--yaz-font-size-sm);
+    font-weight: 600;
+    color: var(--yaz-accent);
+  }
+
+  .agent {
+    font-size: var(--yaz-font-size-sm);
+    font-weight: 600;
+    color: var(--yaz-accent);
+    white-space: nowrap;
   }
 
   .clear svg {

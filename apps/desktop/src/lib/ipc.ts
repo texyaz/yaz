@@ -22,6 +22,8 @@ export interface ProjectFile {
    * frontend would be a second list to keep right.
    */
   kind: "tex" | "bib" | "style" | "pdf" | "image" | "build" | "other";
+  /** Left out by `.gitignore` or by `hide` in `yaz.toml`. */
+  ignored?: boolean;
 }
 
 /** The open project, as the backend sees it. */
@@ -29,6 +31,8 @@ export interface ProjectInfo {
   root: string;
   entry: string;
   files: ProjectFile[];
+  /** The folders `.gitignore` or `hide` leave out, with what is in them. */
+  ignoredDirectories?: string[];
   /**
    * Every folder in the project, including the ones holding nothing.
    *
@@ -87,6 +91,11 @@ export function writeFile(
 /** Compile the project's entry document. */
 export function compile(root: string): Promise<CompileResult> {
   return invoke<CompileResult>("compile_project", { root });
+}
+
+/** Whether the next compile first fetches the TeX files it needs. */
+export function compileFetchesFirst(): Promise<boolean> {
+  return invoke<boolean>("compile_fetches_first");
 }
 
 /** What an earlier compile left in the project for its entry document. */
@@ -246,6 +255,30 @@ export function setProjectImages(root: string, images: string): Promise<void> {
  */
 export function reportReady(): Promise<number> {
   return invoke<number>("report_ready");
+}
+
+/** Where a line of the source was set in the PDF, in PDF points from the top left. */
+export interface PdfSpot {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Forward search: from a line of a project file to its place in the PDF. */
+export async function locateInPdf(
+  root: string,
+  synctexPath: string,
+  path: string,
+  line: number,
+): Promise<PdfSpot | null> {
+  return invoke<PdfSpot | null>("locate_in_pdf", {
+    root,
+    synctexPath,
+    path,
+    line,
+  });
 }
 
 /** Read a produced artefact as bytes — used to hand the PDF to pdf.js. */
@@ -706,6 +739,85 @@ export interface McpStatus {
   tools: number;
   /** Whether the author has allowed tools that change the paper (ADR-0038). */
   writeAllowed: boolean;
+  /** Whether an agent's channel is listening for notes (ADR-0042). */
+  listening?: boolean;
+}
+
+/** How notes reach the agent (ADR-0042). */
+export type Delivery = "direct" | "collected";
+
+/** Where a note for the agent is in its life. */
+export type NoteStatus = "waiting" | "sent" | "answered" | "done";
+
+/** A note for the agent, kept beside the paper. */
+export interface AgentNote {
+  id: string;
+  file: string | null;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  line: number | null;
+  text: string;
+  author: string | null;
+  created: number;
+  status: NoteStatus;
+  answer: string | null;
+}
+
+/** A project's notes for the agent. */
+export interface AgentNotes {
+  delivery: Delivery;
+  notes: AgentNote[];
+}
+
+/** What the author writes into a note. */
+export interface NewAgentNote {
+  file: string | null;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  line: number | null;
+  text: string;
+  author: string | null;
+}
+
+export function agentNotes(root: string): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_notes", { root });
+}
+
+export function agentNoteAdd(
+  root: string,
+  note: NewAgentNote,
+): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_note_add", { root, note });
+}
+
+export function agentNotesSend(root: string): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_notes_send", { root });
+}
+
+export function agentNotesDelivery(
+  root: string,
+  delivery: Delivery,
+): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_notes_delivery", { root, delivery });
+}
+
+export function agentNoteSet(
+  root: string,
+  id: string,
+  change: { status?: NoteStatus; text?: string },
+): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_note_set", {
+    root,
+    id,
+    status: change.status ?? null,
+    text: change.text ?? null,
+  });
+}
+
+export function agentNoteRemove(root: string, id: string): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_note_remove", { root, id });
 }
 
 /** Allow or forbid an agent to call tools that change the paper. */
@@ -879,6 +991,19 @@ export interface Commit {
   timestamp: string;
 }
 
+/** A file that differs from the last version. */
+export interface FileChange {
+  /** Relative to the project. */
+  path: string;
+  kind: "added" | "modified" | "deleted" | "other";
+}
+
+/** Whom a version is recorded in the name of. */
+export interface VersionAuthor {
+  name: string;
+  email: string;
+}
+
 /** A version-control backend the user could choose. */
 export interface VcsBackend {
   id: string;
@@ -898,6 +1023,10 @@ export interface VcsStatus {
   /** Whether anything differs from the last recorded version. */
   dirty: boolean;
   head: Commit | null;
+  /** The branch the project is on. */
+  branch: string | null;
+  /** Who records versions instead of yaz (`commits` in `yaz.toml`). */
+  keeper: string | null;
 }
 
 /** Every backend, whether or not it works here. */
@@ -929,11 +1058,25 @@ export function vcsDisable(root: string): Promise<VcsStatus> {
 export function vcsCommit(
   root: string,
   message?: string,
+  paths?: string[],
+  author?: VersionAuthor | null,
 ): Promise<Commit | null> {
   return invoke<Commit | null>("vcs_commit", {
     root,
     message: message ?? null,
+    paths: paths ?? null,
+    author: author ?? null,
   });
+}
+
+/** The files that differ from the last version. */
+export function vcsChanges(root: string): Promise<FileChange[]> {
+  return invoke<FileChange[]>("vcs_changes", { root });
+}
+
+/** How one file differs from the last version, as a unified diff. */
+export function vcsDiff(root: string, path: string): Promise<string> {
+  return invoke<string>("vcs_diff", { root, path });
 }
 
 /** Recorded versions, most recent first. */
@@ -1072,6 +1215,8 @@ export interface ViewPreferences {
   showHidden: boolean;
   showOther: boolean;
   showBuild: boolean;
+  /** Whether what `.gitignore` or `hide` leave out appears in the file list. */
+  showIgnored: boolean;
   ribbonOpen: boolean;
   ribbonHeight: string;
   ribbonVertical: boolean;

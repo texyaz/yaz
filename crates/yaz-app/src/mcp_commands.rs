@@ -107,6 +107,19 @@ pub async fn mcp_write_client_config(
         "url": format!("http://{address}/"),
         "headers": { "Authorization": format!("Bearer {token}") },
     });
+    // The channel that brings the author's notes into the session
+    // (ADR-0042), when the program is there to start.
+    if let Some(channel) = channel_command() {
+        servers["yaz-notes"] = json!({
+            "type": "stdio",
+            "command": channel,
+            "args": [],
+            "env": {
+                "YAZ_MCP_URL": format!("http://{address}/"),
+                "YAZ_MCP_TOKEN": token,
+            },
+        });
+    }
     let text = serde_json::to_string_pretty(&config).map_err(io_error)?;
     write_private(&file, &text).map_err(io_error)?;
     exclude_from_git(&root, ".mcp.json");
@@ -130,6 +143,7 @@ pub async fn mcp_forget_client_config(project: tauri::State<'_, OpenProject>) ->
     let emptied = match config.get_mut("mcpServers").and_then(Value::as_object_mut) {
         Some(servers) => {
             servers.remove("yaz");
+            servers.remove("yaz-notes");
             servers.is_empty()
         }
         None => return Ok(()),
@@ -170,7 +184,28 @@ fn write_private(file: &std::path::Path, text: &str) -> std::io::Result<()> {
 /// `.git/info/exclude` rather than `.gitignore`: it is never committed, so
 /// the paper's history does not learn that yaz exists, and a token can never
 /// be committed by accident.
-fn exclude_from_git(root: &std::path::Path, entry: &str) {
+/// Where `yaz-channel` is, as the agent's machine sees it.
+///
+/// `YAZ_CHANNEL_COMMAND` first: a sandboxed server sees its own binary at a
+/// path the agent outside does not. Otherwise beside this executable.
+fn channel_command() -> Option<String> {
+    if let Ok(command) = std::env::var("YAZ_CHANNEL_COMMAND") {
+        if !command.is_empty() {
+            return Some(command);
+        }
+    }
+    let name = if cfg!(windows) {
+        "yaz-channel.exe"
+    } else {
+        "yaz-channel"
+    };
+    let beside = std::env::current_exe().ok()?.parent()?.join(name);
+    beside
+        .is_file()
+        .then(|| beside.to_string_lossy().into_owned())
+}
+
+pub(crate) fn exclude_from_git(root: &std::path::Path, entry: &str) {
     let info = root.join(".git").join("info");
     if !info.is_dir() {
         return;
@@ -367,6 +402,8 @@ async fn install_core_tools<R: tauri::Runtime>(state: &McpState, app: &tauri::Ap
         }),
     ));
 
+    crate::agent_commands::install_agent_tools(&mut registry, app);
+
     let handle = app.clone();
     registry.insert(Tool::new(
         "compile",
@@ -386,7 +423,9 @@ async fn install_core_tools<R: tauri::Runtime>(state: &McpState, app: &tauri::Ap
 }
 
 /// The open project's root, or a message saying there is none.
-fn open_root<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> std::result::Result<String, String> {
+pub(crate) fn open_root<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> std::result::Result<String, String> {
     app.try_state::<OpenProject>()
         .and_then(|state| state.root())
         .ok_or_else(|| "no project is open in yaz".to_owned())

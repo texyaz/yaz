@@ -16,6 +16,7 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+mod agent_commands;
 mod appearance;
 mod collab_commands;
 mod commands;
@@ -146,6 +147,7 @@ pub fn install<R: tauri::Runtime>(
             commands::read_file,
             commands::write_file,
             commands::compile_project,
+            commands::compile_fetches_first,
             commands::existing_build,
             collab_commands::collab_status,
             collab_commands::collab_flush,
@@ -197,6 +199,8 @@ pub fn install<R: tauri::Runtime>(
             vcs_commands::vcs_disable,
             vcs_commands::vcs_commit,
             vcs_commands::vcs_history,
+            vcs_commands::vcs_changes,
+            vcs_commands::vcs_diff,
             vcs_commands::vcs_restore,
             commands::read_project_bytes,
             commands::write_project_bytes,
@@ -204,6 +208,13 @@ pub fn install<R: tauri::Runtime>(
             transfer::project_archive,
             transfer::save_bytes_as,
             commands::locate_in_source,
+            commands::locate_in_pdf,
+            agent_commands::agent_notes,
+            agent_commands::agent_note_add,
+            agent_commands::agent_notes_send,
+            agent_commands::agent_notes_delivery,
+            agent_commands::agent_note_set,
+            agent_commands::agent_note_remove,
             commands::report_ready,
             plugin_host::plugin_has_credential,
             plugin_host::plugin_set_credential,

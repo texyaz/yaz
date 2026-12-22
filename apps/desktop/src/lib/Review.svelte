@@ -9,6 +9,7 @@
 -->
 <script lang="ts">
   import { t } from "./i18n";
+  import type { Snippet } from "svelte";
   import type { ReviewItem, ReviewRow, ReviewThread } from "./editor/review";
 
   interface Props {
@@ -27,6 +28,14 @@
     onreply: (thread: ReviewThread) => void;
     onall: (accept: boolean) => void;
     ongo: (item: ReviewItem) => void;
+    /**
+     * The agent's half (ADR-0042), once an agent is connected or notes exist.
+     * Without it the tab is the colleagues' review alone.
+     */
+    agent?: Snippet | undefined;
+    /** Which half is showing. */
+    section?: "colleagues" | "agent";
+    onsection?: (section: "colleagues" | "agent") => void;
   }
 
   let {
@@ -43,6 +52,9 @@
     onreply,
     onall,
     ongo,
+    agent,
+    section = "colleagues",
+    onsection,
   }: Props = $props();
 
   let filter = $state<"all" | "changes" | "comments">("all");
@@ -75,6 +87,27 @@
 </script>
 
 <div class="review">
+  {#if agent}
+    <div class="sections" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={section === "colleagues"}
+        class:on={section === "colleagues"}
+        onclick={() => onsection?.("colleagues")}>{t("review-section-colleagues")}</button
+      >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={section === "agent"}
+        class:on={section === "agent"}
+        onclick={() => onsection?.("agent")}>{t("review-section-agent")}</button
+      >
+    </div>
+  {/if}
+  {#if agent && section === "agent"}
+    {@render agent()}
+  {:else}
   <div class="head">
     <label class="toggle">
       <input
@@ -159,9 +192,32 @@
       {/each}
     </ul>
   {/if}
+  {/if}
 </div>
 
 <style>
+  .sections {
+    display: flex;
+    border-block-end: 1px solid var(--yaz-border);
+  }
+
+  .sections button {
+    flex: 1;
+    font: inherit;
+    font-weight: 600;
+    padding: var(--yaz-space-2);
+    background: none;
+    border: none;
+    border-block-end: 2px solid transparent;
+    color: var(--yaz-text-secondary);
+    cursor: pointer;
+  }
+
+  .sections button.on {
+    color: var(--yaz-text-primary);
+    border-block-end-color: var(--yaz-accent);
+  }
+
   .review {
     block-size: 100%;
     overflow-y: auto;

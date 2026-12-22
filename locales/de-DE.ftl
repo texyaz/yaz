@@ -35,6 +35,7 @@ error-no-dialog = Hier gibt es keinen Speichern-Dialog für { $detail }.
 compile-run = Übersetzen
 compile-running = Wird übersetzt…
 compile-running-note = Wird übersetzt… Beim ersten Übersetzen auf einem Rechner werden die benötigten TeX-Dateien geladen, das kann einige Minuten dauern.
+compile-running-seconds = Wird übersetzt… { $seconds } s
 compile-succeeded = In { $seconds } s übersetzt.
 compile-failed = Übersetzung fehlgeschlagen.
 compile-diagnostics-count = { $count } Fehler
@@ -364,6 +365,26 @@ vcs-error-io = Eine Datei ließ sich nicht lesen oder schreiben.
 vcs-error-unknown-backend = Unbekannte Versionsverwaltung.
 vcs-error-message = Eine Version braucht eine Nachricht, und keine sehr lange.
 vcs-error-paths = Eine Version kann nur Dateien innerhalb des Projekts nennen.
+vcs-show-history = Versionsverlauf
+vcs-refresh = Aktualisieren
+vcs-version-count = Versionen: { $count }
+vcs-own-repository = Der Git-Verlauf des Projekts. yaz liest ihn und fügt nur dann eine Version hinzu, wenn Sie hier eine speichern.
+vcs-kept-by = Versionen dieses Projekts werden in { $who } gespeichert. yaz zeigt sie an und speichert selbst keine.
+vcs-changes = Geänderte Dateien ({ $count })
+vcs-no-changes = Seit der letzten Version hat sich nichts geändert.
+vcs-versions = Versionen
+vcs-show-diff = Änderungen zeigen
+vcs-open-file = Öffnen
+vcs-diff-failed = Die Änderungen konnten nicht gelesen werden.
+vcs-diff-empty = Keine Änderungen am Text (eine Änderung der Rechte oder eine Binärdatei).
+vcs-commit-as = Gespeichert als { $name } { $email }
+vcs-commit-as-machine = Gespeichert mit der Git-Identität dieses Rechners
+vcs-choose-texts = Texte
+vcs-choose-all = Alle
+vcs-choose-none = Keine
+vcs-commit-cancel = Abbrechen
+vcs-commit-save = Speichern ({ $count })
+vcs-error-kept-elsewhere = Versionen dieses Projekts werden anderswo gespeichert, nicht in yaz.
 error-no-project = Öffne zuerst ein Projekt.
 error-journal-entry = Dieser Eintrag ist zu groß, um ihn zu merken.
 workspace-tab-history = Verlauf
@@ -416,6 +437,8 @@ files-unpin = Dateiliste einklappen lassen
 ## Vom PDF zurück in den Quelltext
 
 synctex-outside-project = Das stammt aus { $path } und liegt außerhalb dieses Projekts.
+synctex-compile-first = Erst kompilieren: ohne PDF gibt es nichts zu zeigen.
+synctex-not-in-pdf = Diese Stelle kommt im PDF nicht vor (etwa ein Kommentar oder die Präambel).
 
 ## Erscheinungsbild
 
@@ -488,6 +511,7 @@ format-heading-1 = Überschrift 1
 format-heading-2 = Überschrift 2
 format-heading-3 = Überschrift 3
 format-clear = Formatierung entfernen
+format-show-in-pdf = Im PDF zeigen
 format-bar = Formatierung
 format-family = Schrift
 format-family-default = Schrift des Dokuments
@@ -643,7 +667,7 @@ connections-ai-connect = KI-Agent verbinden
 connections-ai-disconnect = KI-Agent trennen
 connections-ai-allow-writing = KI schreiben lassen
 connections-ai-forbid-writing = KI nicht mehr schreiben lassen
-connections-ai-connected = KI-Verbindung bereit. Claude Code im Ordner dieses Papers starten; es findet yaz über { $file }. Der Agent kann lesen; damit er Text einfügen darf, „KI schreiben lassen“ klicken.
+connections-ai-connected = KI-Verbindung bereit. Claude Code im Ordner dieses Papers starten; es findet yaz über { $file }. Der Agent kann lesen; damit er Text einfügen oder Änderungen vorschlagen darf, „KI schreiben lassen“ klicken. Damit Notizen aus dem Review-Tab direkt in der Sitzung ankommen, so starten: MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels server:yaz-notes
 connections-ai-disconnected = KI-Agent getrennt. Er kann dieses Paper nicht mehr lesen oder ändern.
 connections-ai-writing-allowed = Die KI darf jetzt Text einfügen – nur als \ai[…] markiert, nie \proofed.
 connections-ai-writing-forbidden = Die KI kann das Paper nicht mehr ändern.
@@ -663,6 +687,7 @@ ribbon-compact = Schmales Menüband
 files-show-hidden = Versteckte Ordner
 files-show-other = Andere Dateitypen
 files-show-build = Build-Dateien
+files-show-ignored = Ignorierte Dateien
 files-dim-build = Build-Dateien dämpfen
 files-expand = { $name } öffnen
 files-collapse = { $name } schließen
@@ -1016,10 +1041,7 @@ files-delete-confirm = { $name } löschen?
 files-delete-detail = Wandert in den Papierkorb und lässt sich von dort zurückholen.
 files-deleted = { $name } liegt jetzt im Papierkorb.
 files-upload = Dateien hochladen…
-files-uploaded = { $count ->
-    [one] Eine Datei hochgeladen.
-   *[other] { $count } Dateien hochgeladen.
-}
+files-uploaded = Hochgeladen: { $count }
 files-upload-too-large = { $name } wurde nicht hochgeladen: Die Datei ist größer als 50 MB.
 files-upload-bad-name = { $name } wurde nicht hochgeladen: So kann eine Datei hier nicht heißen.
 files-download-project = Projekt als ZIP herunterladen
@@ -1170,3 +1192,46 @@ meta-defined-in = Festgelegt in { $file }. Öffnen Sie diese Datei, um es zu än
 meta-from-macro = Kommt aus einem Makro in { $file }. Dort ändern.
 meta-several-authors = Mehrere Autorinnen und Autoren, in { $file }. Dort ändern.
 meta-from-settings = Kommt aus der Tabelle [document] in yaz.toml, die der Paper-Dienst aktuell hält.
+
+# Notizen für den Agenten (ADR-0042)
+format-note-for-agent = Für den Agenten
+format-agent-short = Agent
+pdf-pick-cancel = Abbrechen
+pdf-pick-not-found = Diese Stelle ist im Quelltext nicht zu finden. Neu kompilieren oder im Editor markieren.
+review-section-colleagues = Kollegen
+review-section-agent = Agent
+agent-review-delivery = Notizen an den Agenten
+agent-review-direct = Direkt
+agent-review-collected = Gebündelt
+agent-review-send = An den Agenten senden ({ $count })
+agent-review-new = Neue Notiz
+agent-review-not-connected = Kein Agent verbunden. Verbinden, dann Claude Code im Ordner des Papers starten.
+agent-review-listening = Der Agent hört zu: Notizen kommen beim Senden in seiner Sitzung an.
+agent-review-not-listening = Der Agent ist verbunden, hört aber nicht zu. Claude Code im Ordner des Papers so starten: MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels server:yaz-notes — oder ihm sagen „arbeite die Notizen in yaz ab“.
+agent-review-no-writing = Schreiben ist aus, daher kann der Agent noch nichts vorschlagen (Verbindungen → KI schreiben lassen).
+agent-review-show-notes = Notizen
+agent-review-show-done = Erledigte
+agent-review-show-suggestions = Vorschläge ({ $count })
+agent-review-show-ai = KI-Text zu prüfen ({ $count })
+agent-review-show-proofed = Geprüft ({ $count })
+agent-review-notes = Notizen
+agent-review-no-notes = Noch keine Notizen. Text im Editor oder im PDF markieren und „Für den Agenten“ wählen.
+agent-review-suggestions = Vorschläge des Agenten
+agent-review-no-suggestions = Keine Vorschläge des Agenten in diesem Dokument.
+agent-review-ai = KI-Sätze
+agent-note-waiting = wartet
+agent-note-sent = gesendet
+agent-note-answered = beantwortet
+agent-note-done = erledigt
+agent-note-whole-paper = das ganze Paper
+agent-note-answer = Agent
+agent-note-finish = Erledigt
+agent-note-reopen = Wieder öffnen
+agent-note-remove = Entfernen
+agent-note-title = Notiz für den Agenten zur Markierung
+agent-note-title-general = Notiz für den Agenten zum Paper
+agent-note-placeholder = Was soll der Agent tun? z. B. „Kürzer“, „Hier die Quelle zitieren“
+agent-note-sent-message = An den Agenten gesendet.
+agent-note-sent-unheard = Gesendet. Der Agent hört gerade nicht zu; er sieht die Notiz, wenn er nachschaut.
+agent-note-kept = Notiz gespeichert. Mit den anderen unter Review → Agent senden.
+agent-notes-sent = An den Agenten gesendet.

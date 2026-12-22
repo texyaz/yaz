@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 use super::Shared;
 
 /// The events forwarded to a page. Everything yaz emits.
-pub const FORWARDED: &[&str] = &["mcp://invoke"];
+pub const FORWARDED: &[&str] = &["mcp://invoke", "agent://suggest", "agent-notes://changed"];
 
 /// How often an idle stream says it is still there, so that a proxy between
 /// the page and this server does not close it for silence.

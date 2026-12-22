@@ -21,6 +21,8 @@ export interface ProjectFile {
   relativePath: string;
   isEntry: boolean;
   kind: FileKind;
+  /** Left out by `.gitignore` or by `hide` in `yaz.toml`. */
+  ignored?: boolean;
 }
 
 /** A file in the tree. */
@@ -58,6 +60,8 @@ export interface Filters {
   showOther: boolean;
   /** Whether what a compile produced appears. */
   showBuild: boolean;
+  /** Whether what `.gitignore` or `hide` leave out appears. */
+  showIgnored?: boolean;
 }
 
 /** Everything shown, which is what a fresh project starts with. */
@@ -65,6 +69,7 @@ export const ALL_VISIBLE: Filters = {
   showHidden: false,
   showOther: true,
   showBuild: true,
+  showIgnored: true,
 };
 
 /**
@@ -104,13 +109,16 @@ export function buildTree(
   files: readonly ProjectFile[],
   filters: Filters,
   directories: readonly string[] = [],
+  ignoredDirectories: readonly string[] = [],
 ): Node[] {
+  const leftOut = new Set(filters.showIgnored ? [] : ignoredDirectories);
   const roots: Node[] = [];
   const folders = new Map<string, FolderNode>();
 
   const wanted = files.filter((file) => {
     if (!filters.showHidden && isHidden(file.relativePath)) return false;
     if (!filters.showBuild && file.kind === "build") return false;
+    if (!filters.showIgnored && file.ignored) return false;
     if (!filters.showOther && file.kind === "other") return false;
     return true;
   });
@@ -143,6 +151,7 @@ export function buildTree(
     // `build/` and its contents are one switch, and the folder is the part of
     // it somebody actually sees.
     if (!filters.showBuild && isBuildFolder(path)) continue;
+    if (leftOut.has(path)) continue;
     folderAt(path);
   }
 

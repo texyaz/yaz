@@ -57,3 +57,4 @@ useful than a tidy directory.
 | [0039 — Proofing AI writing happens in a tab, and what the author changes is remembered](/adr/0039-proofing-ai-writing-and-learning-from-it) | Proposed |
 | [0040 — A review lives in the source, as the `changes` package writes it](/adr/0040-a-review-lives-in-the-source) | Proposed |
 | [0041 — The web server carries files both ways, and events to one page](/adr/0041-the-web-server-carries-files-and-events) | Proposed |
+| [0042 — Notes for the agent live beside the paper, and the agent answers with suggestions](/adr/0042-notes-for-the-agent-beside-the-paper) | Proposed |

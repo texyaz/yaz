@@ -1176,11 +1176,11 @@ pub async fn plugin_set_project_settings(
     let file = root.join(yaz_core::project::ProjectSettings::FILE_NAME);
     host.authorise(&plugin_id, &Request::FsWrite(&file)).await?;
 
-    let mut settings = yaz_core::project::ProjectSettings::load(&root)?;
     let stored: toml::Value = serde_json::from_value(value)
         .map_err(|error| CommandError::new("error-project-settings", error))?;
-    settings.plugins.insert(plugin_id, stored);
-    settings.save(&root)?;
+    yaz_core::project::ProjectSettings::update(&root, |settings| {
+        settings.plugins.insert(plugin_id, stored)
+    })?;
     Ok(())
 }
 

@@ -75,6 +75,8 @@ pub struct McpState {
     registry: Arc<RwLock<Registry>>,
     pending: Pending,
     counter: Arc<Mutex<u64>>,
+    /// Messages waiting for the agent's channel (ADR-0042).
+    outbox: Arc<yaz_mcp::Outbox>,
 }
 
 /// What the frontend is told about the server.
@@ -91,6 +93,8 @@ pub struct McpStatus {
     pub token: Option<String>,
     /// How many tools an agent can currently reach.
     pub tools: usize,
+    /// Whether an agent's channel is listening for notes (ADR-0042).
+    pub listening: bool,
 }
 
 /// A tool a plugin says it provides, as the frontend reports it.
@@ -122,9 +126,15 @@ impl McpState {
     pub async fn start(&self, port: u16, version: String) -> Result<McpStatus> {
         let mut guard = self.inner.lock().await;
         if guard.is_none() {
-            let server = Server::start(port, "yaz".to_owned(), version, Arc::clone(&self.registry))
-                .await
-                .map_err(|error| CommandError::new("error-mcp-listen", error))?;
+            let server = Server::start_with(
+                port,
+                "yaz".to_owned(),
+                version,
+                Arc::clone(&self.registry),
+                Arc::clone(&self.outbox),
+            )
+            .await
+            .map_err(|error| CommandError::new("error-mcp-listen", error))?;
             *guard = Some(server);
         }
         Ok(self.describe(&guard).await)
@@ -154,7 +164,13 @@ impl McpState {
             token: guard.as_ref().map(|server| server.token.clone()),
             tools: self.registry.read().await.len(),
             write_allowed: self.write_allowed(),
+            listening: guard.is_some() && self.outbox.listening(),
         }
+    }
+
+    /// Leave a message for the agent's channel.
+    pub fn tell_agent(&self, message: Value) {
+        self.outbox.put(message);
     }
 
     /// Whether writing tools are currently allowed.

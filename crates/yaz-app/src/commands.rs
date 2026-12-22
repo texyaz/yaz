@@ -69,6 +69,9 @@ pub struct ProjectFile {
     is_entry: bool,
     /// What sort of file it is, for its icon and whether it is dimmed.
     kind: FileKind,
+    /// Left out by `.gitignore` or by `hide` in `yaz.toml`: the list hides it
+    /// unless asked to show it.
+    ignored: bool,
 }
 
 /// Whether a name can be used for a file or folder inside a project.
@@ -299,6 +302,8 @@ impl FileKind {
 pub struct ProjectInfo {
     /// Every folder in the project, including the ones holding nothing.
     directories: Vec<String>,
+    /// The folders `.gitignore` or `hide` leave out, with everything in them.
+    ignored_directories: Vec<String>,
     root: String,
     entry: String,
     files: Vec<ProjectFile>,
@@ -405,6 +410,7 @@ fn scan_project(root: &Utf8Path) -> ProjectInfo {
 
     files.sort();
     directories.sort();
+    let left_out = left_out(root, &files, &directories);
 
     // Entry heuristic, deliberately dumb for now: main.tex, else the first .tex.
     // Phase 4 replaces this with the \documentclass scan in yaz-latex, which can
@@ -419,16 +425,90 @@ fn scan_project(root: &Utf8Path) -> ProjectInfo {
     ProjectInfo {
         root: root.to_string(),
         entry: entry.clone(),
+        ignored_directories: directories
+            .iter()
+            .filter(|path| !left_out.kept.contains(path.as_str()))
+            .cloned()
+            .collect(),
         directories,
         files: files
             .into_iter()
             .map(|relative_path| ProjectFile {
                 is_entry: relative_path == entry,
                 kind: FileKind::of(&relative_path),
+                ignored: left_out.any && !left_out.kept.contains(relative_path.as_str()),
                 relative_path,
             })
             .collect(),
     }
+}
+
+/// What the file list leaves out unless asked: the paths that remain once
+/// `.gitignore` (in every folder, with `.git/info/exclude`) and `hide` in
+/// `yaz.toml` have had their say.
+struct LeftOut {
+    /// Whether anything says to leave anything out at all.
+    any: bool,
+    /// Every path, file or folder, that stays.
+    kept: std::collections::HashSet<String>,
+}
+
+fn left_out(root: &Utf8Path, files: &[String], directories: &[String]) -> LeftOut {
+    let hide = ProjectSettings::load(root)
+        .map(|settings| settings.hide)
+        .unwrap_or_default();
+    let ignores = files
+        .iter()
+        .any(|path| path == ".gitignore" || path.ends_with("/.gitignore"))
+        || root.join(".git/info/exclude").is_file();
+    let mut kept = std::collections::HashSet::new();
+    if !ignores && hide.is_empty() {
+        // Nothing to ask, so not a second walk of the folder.
+        kept.extend(files.iter().cloned());
+        kept.extend(directories.iter().cloned());
+        return LeftOut { any: false, kept };
+    }
+
+    // `hide` is in `.gitignore`'s own syntax, anchored at the project.
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(root.as_std_path());
+    for line in &hide {
+        if let Err(error) = builder.add_line(None, line) {
+            tracing::warn!(%line, %error, "a `hide` pattern in yaz.toml is not one");
+        }
+    }
+    let hidden = builder
+        .build()
+        .unwrap_or_else(|_| ignore::gitignore::Gitignore::empty());
+
+    let walk = ignore::WalkBuilder::new(root.as_std_path())
+        .standard_filters(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        // A folder that is not a repository yet still means its `.gitignore`.
+        .require_git(false)
+        .max_depth(Some(8))
+        .filter_entry(move |entry| {
+            let name = entry.file_name().to_string_lossy();
+            if name == ".git" || name == "node_modules" {
+                return false;
+            }
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            !hidden
+                .matched_path_or_any_parents(entry.path(), is_dir)
+                .is_ignore()
+        })
+        .build();
+    for entry in walk.filter_map(std::result::Result::ok) {
+        let Ok(path) = Utf8PathBuf::from_path_buf(entry.into_path()) else {
+            continue;
+        };
+        if let Ok(relative) = path.strip_prefix(root)
+            && !relative.as_str().is_empty()
+        {
+            kept.insert(relative.as_str().replace('\\', "/"));
+        }
+    }
+    LeftOut { any: true, kept }
 }
 
 /// Create a project directory, its folders, and a document that compiles.
@@ -751,6 +831,21 @@ pub fn compile_project(
         yaz_collab::HostEvent::compiled(result.pdf_path.is_some()),
     );
     Ok(result)
+}
+
+/// Whether the next compile first fetches the TeX files it needs, as the
+/// first one on a machine with Tectonic does. The page says so while it runs,
+/// and only then: on every later compile it would be untrue.
+#[tauri::command]
+pub fn compile_fetches_first() -> bool {
+    #[cfg(feature = "tectonic-engine")]
+    {
+        !yaz_compile::tectonic_engine::support_files_fetched()
+    }
+    #[cfg(not(feature = "tectonic-engine"))]
+    {
+        false
+    }
 }
 
 /// [`compile_project`] without the Tauri state, for the assistant's `compile`
@@ -1080,9 +1175,7 @@ fn remember_project(root: &Utf8Path) {
 #[tauri::command]
 pub fn set_project_workspace(root: String, workspace: String) -> Result<()> {
     let root = canonical_root(Utf8Path::new(&root))?;
-    let mut settings = ProjectSettings::load(&root)?;
-    settings.workspace = Some(workspace);
-    settings.save(&root)?;
+    ProjectSettings::update(&root, |settings| settings.workspace = Some(workspace))?;
     Ok(())
 }
 
@@ -1112,9 +1205,9 @@ pub fn set_project_images(root: String, images: String) -> Result<()> {
     // rather than at the moment somebody pastes a picture.
     resolve_in_root(&root, trimmed)?;
 
-    let mut settings = ProjectSettings::load(&root)?;
-    settings.images = Some(Utf8PathBuf::from(trimmed));
-    settings.save(&root)?;
+    ProjectSettings::update(&root, |settings| {
+        settings.images = Some(Utf8PathBuf::from(trimmed))
+    })?;
     Ok(())
 }
 
@@ -1130,9 +1223,7 @@ pub fn set_project_engine(root: String, engine_id: String) -> Result<()> {
         )
     })?;
 
-    let mut settings = ProjectSettings::load(&root)?;
-    settings.engine = Some(choice);
-    settings.save(&root)?;
+    ProjectSettings::update(&root, |settings| settings.engine = Some(choice))?;
     Ok(())
 }
 
@@ -1153,6 +1244,50 @@ pub struct ProjectSettingsDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_gitignore_and_hide_leave_out_is_marked_not_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        for (path, text) in [
+            ("main.tex", "x"),
+            ("main.aux", "x"),
+            ("main.spl", "x"),
+            ("build/main.pdf", "x"),
+            ("sub/x.tex", "x"),
+            ("sub/y.tex", "x"),
+            (".gitignore", "*.aux\nbuild/\n"),
+            ("sub/.gitignore", "x.tex\n"),
+            ("yaz.toml", "hide = [\"*.spl\"]\n"),
+        ] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+        }
+        let info = scan_project(&root);
+        let ignored: Vec<&str> = info
+            .files
+            .iter()
+            .filter(|file| file.ignored)
+            .map(|file| file.relative_path.as_str())
+            .collect();
+        assert_eq!(
+            ignored,
+            ["build/main.pdf", "main.aux", "main.spl", "sub/x.tex"]
+        );
+        assert_eq!(info.ignored_directories, ["build"]);
+        // Still listed: a switch shows them.
+        assert_eq!(info.files.len(), 9);
+    }
+
+    #[test]
+    fn a_folder_without_ignore_rules_has_nothing_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        std::fs::write(root.join("main.aux"), "x").unwrap();
+        let info = scan_project(&root);
+        assert!(info.files.iter().all(|file| !file.ignored));
+    }
 
     /// A project directory with one file in it, and its canonical root.
     fn a_project() -> (tempfile::TempDir, String) {
@@ -1574,6 +1709,51 @@ pub fn locate_in_source(
         in_project: relative.is_some(),
         line: found.line,
     }))
+}
+
+/// Where a line of a project file was set in the PDF: forward search.
+///
+/// The engine records paths in its own form — absolute, relative to where it
+/// ran, sometimes with `./` — so an input counts as the file when it names the
+/// same place once both are made absolute against the project.
+#[tauri::command]
+pub fn locate_in_pdf(
+    root: String,
+    synctex_path: String,
+    path: String,
+    line: u32,
+) -> Result<Option<yaz_compile::synctex::Spot>> {
+    let Ok(database) = yaz_compile::synctex::SyncTex::load(&Utf8PathBuf::from(synctex_path)) else {
+        return Ok(None);
+    };
+    let root = Utf8PathBuf::from(root);
+    let wanted = normalise(&root.join(&path));
+    Ok(database.locate_in_pdf(
+        |input| {
+            let absolute = if input.is_absolute() {
+                input.to_owned()
+            } else {
+                root.join(input)
+            };
+            normalise(&absolute) == wanted
+        },
+        line,
+    ))
+}
+
+/// A path with `.` and `..` folded away, without touching the disk.
+fn normalise(path: &camino::Utf8Path) -> Utf8PathBuf {
+    let mut out = Utf8PathBuf::new();
+    for part in path.components() {
+        match part {
+            camino::Utf8Component::CurDir => {}
+            camino::Utf8Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_str()),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -415,6 +415,11 @@ pub struct ViewPreferences {
     pub show_other: bool,
     /// Whether what a compile produced appears in the file list.
     pub show_build: bool,
+    /// Whether what `.gitignore` or `hide` leave out appears in the file list.
+    /// Defaulted on its own: a settings file from before it has none, and a
+    /// missing field would otherwise cost every other preference.
+    #[serde(default)]
+    pub show_ignored: bool,
     /// Whether the ribbon is expanded rather than collapsed to its tabs.
     pub ribbon_open: bool,
     /// How tall the ribbon's controls are: `regular` or `compact`.
@@ -437,6 +442,7 @@ impl Default for ViewPreferences {
             show_hidden: false,
             show_other: true,
             show_build: true,
+            show_ignored: false,
             ribbon_open: true,
             ribbon_height: "regular".to_owned(),
             ribbon_vertical: false,

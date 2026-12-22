@@ -37,6 +37,20 @@
   import Citations from "./lib/Citations.svelte";
   import Tasks from "./lib/Tasks.svelte";
   import Review from "./lib/Review.svelte";
+  import AgentReview from "./lib/AgentReview.svelte";
+  import { listen } from "@tauri-apps/api/event";
+  import {
+    AGENT,
+    Refused,
+    agentAcceptEdit,
+    agentAllEdits,
+    aiMarks,
+    anchorOf,
+    findAnchor,
+    isAgent,
+    lineAt,
+    suggestionEdit,
+  } from "./lib/agent/notes";
   import {
     documentMeta,
     editableHere,
@@ -127,7 +141,7 @@
   import { readText, useSession, writeText } from "./lib/collab/store";
   import type { Session } from "./lib/collab/session";
   import type { CollabBar, Peer } from "./lib/collab/presence";
-  import { initials } from "./lib/person";
+  import { initials, type Person } from "./lib/person";
   import { signedInPerson } from "@yaz-host/account";
   import {
     acceptEdit,
@@ -147,10 +161,18 @@
     ReviewAuthor,
     ReviewEdit,
     ReviewItem,
+    ReviewRow,
     ReviewThread,
   } from "./lib/editor/review";
   import { describeError } from "./lib/errors";
   import { ownBuild, synctexFor } from "./lib/build";
+  import {
+    endInSource,
+    findInSource,
+    pickEnds,
+    type PdfPick,
+    type PdfWord,
+  } from "./lib/pdf/words";
   import { rememberProject, rememberedProject } from "./lib/session";
   import { clearRequestedProject, requestedProject } from "@yaz-host/start";
   import {
@@ -472,7 +494,12 @@
   let openFolders = $state<Set<string>>(new Set());
 
   const fileTree = $derived(
-    buildTree(project?.files ?? [], fileFilters, project?.directories ?? []),
+    buildTree(
+      project?.files ?? [],
+      fileFilters,
+      project?.directories ?? [],
+      project?.ignoredDirectories ?? [],
+    ),
   );
   const fileRows = $derived(visibleRows(fileTree, openFolders));
 
@@ -1020,8 +1047,12 @@
   let vcsBackends = $state<ipc.VcsBackend[]>([]);
   let commits = $state<ipc.Commit[]>([]);
   let vcsBusy = $state(false);
-  /** Set while the commit-message prompt is open. */
-  let askingForMessage = $state(false);
+  /** The files that differ from the last version, for the History tab. */
+  let vcsChanges = $state<ipc.FileChange[]>([]);
+  /** Raised to open the History tab's form for a version. */
+  let composeRequest = $state(0);
+  /** Whom a version is saved as: the person signed in at a server. */
+  let versionAuthor = $state<Person | null>(null);
 
   /** Refresh version-control state and history for the open project. */
   async function refreshVcs() {
@@ -1032,10 +1063,22 @@
     }
     try {
       vcs = await ipc.vcsStatus(project.root);
-      commits = vcs.enabled ? await ipc.vcsHistory(project.root) : [];
+      // A repository is read whether or not yaz records into it.
+      const readable = vcs.enabled || vcs.initialised;
+      [commits, vcsChanges] = readable
+        ? await Promise.all([ipc.vcsHistory(project.root), ipc.vcsChanges(project.root)])
+        : [[], []];
     } catch (error) {
       failure = describeError(error);
     }
+  }
+
+  /** Open the History tab with the form for a version. */
+  function startVersion() {
+    updateLayout(layoutTree.openTab(layout, "history"));
+    showTab("history");
+    void signedInPerson().then((person) => (versionAuthor = person));
+    void refreshVcs().then(() => composeRequest++);
   }
 
   /**
@@ -1051,7 +1094,7 @@
       vcs = vcs?.enabled
         ? await ipc.vcsDisable(project.root)
         : await ipc.vcsEnable(project.root, vcs?.backend ?? "git");
-      commits = vcs.enabled ? await ipc.vcsHistory(project.root) : [];
+      await refreshVcs();
       showNotice(t(vcs.enabled ? "vcs-recording" : "vcs-not-recording"));
     } catch (error) {
       failure = describeError(error);
@@ -1066,11 +1109,17 @@
    * `message` absent means "you describe it" — the backend generates one from
    * what changed. A message the author wrote is never overruled.
    */
-  async function recordVersion(message?: string) {
-    if (!project || !vcs?.enabled) return;
+  async function recordVersion(message?: string, paths?: string[]) {
+    if (!project || vcs?.keeper) return;
+    // Everything on save only where yaz records; chosen files wherever there
+    // is a repository.
+    if (!(paths ? vcs?.enabled || vcs?.initialised : vcs?.enabled)) return;
     vcsBusy = true;
     try {
-      const commit = await ipc.vcsCommit(project.root, message);
+      const author = versionAuthor
+        ? { name: versionAuthor.name, email: versionAuthor.email ?? "" }
+        : null;
+      const commit = await ipc.vcsCommit(project.root, message, paths, author);
       if (commit) {
         showNotice(t("vcs-committed", { id: commit.shortId }));
       }
@@ -1121,6 +1170,138 @@
       }
       if (found.path !== currentFile) await openFile(found.path);
       revealLine(found.line, found.path);
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /**
+   * A double-click on a word in the PDF: go to that word in the source, not
+   * only its line. SyncTeX names the line; the word is found near it by its
+   * neighbours (lib/pdf/words). When it cannot be found the line is shown,
+   * as for a single click.
+   */
+  async function jumpToWord(page: number, x: number, y: number, word: PdfWord | null) {
+    const synctex = synctexFor(result, build);
+    if (!project || !synctex) return;
+    try {
+      const found = await ipc.locateInSource(project.root, synctex, page, x, y);
+      if (!found) return;
+      if (!found.inProject) {
+        showNotice(t("synctex-outside-project", { path: found.path }));
+        return;
+      }
+      if (found.path !== currentFile) await openFile(found.path);
+      const base = joined
+        ? ((liveSegments ?? []).find((segment) => segment.file === found.path)?.from ?? 0)
+        : 0;
+      const span = fileSpan(found.path);
+      const at = word ? findInSource(docText, found.line, word, base, span?.end) : null;
+      if (!at) {
+        revealLine(found.line, found.path);
+        return;
+      }
+      showTab("editor");
+      editorApi?.revealRange(at.from, at.to);
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /**
+   * Text selected in the PDF, taken back to the source: SyncTeX names the
+   * line its first word came from, the word is found near it, and the end is
+   * counted on from there through the selected words.
+   * Then it becomes a note for the agent, or a colleagues' comment.
+   */
+  async function pickFromPdf(pick: PdfPick, purpose: "agent" | "comment") {
+    const synctex = synctexFor(result, build);
+    const ends = pickEnds(pick);
+    if (!project || !synctex || !ends) return;
+    try {
+      const start = await ipc.locateInSource(
+        project.root,
+        synctex,
+        pick.start.page,
+        pick.start.x,
+        pick.start.y,
+      );
+      if (!start || !start.inProject) {
+        showNotice(t("pdf-pick-not-found"));
+        return;
+      }
+      if (!fileSpan(start.path)) await openFile(start.path);
+      await tick();
+      const text = editorApi?.getText() ?? docText;
+      const span = fileSpan(start.path);
+      const base = span?.base ?? 0;
+      let first: { from: number; to: number } | null = null;
+      let skipped = 0;
+      for (const [index, word] of ends.firsts.entries()) {
+        first = findInSource(text, start.line, word, base, span?.end);
+        if (first) {
+          skipped = index;
+          break;
+        }
+      }
+      if (!first) {
+        showNotice(t("pdf-pick-not-found"));
+        return;
+      }
+      const to = endInSource(text, first.from, pick.words.slice(skipped)) ?? first.to;
+      showTab("editor");
+      editorApi?.revealRange(first.from, to);
+      if (purpose === "agent") noteForRange(first.from, to);
+      else commentOnRange(first.from, to);
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /** The PDF pane, for showing a place in it. */
+  let pdfView = $state<{ reveal: (spot: ipc.PdfSpot, text?: string | null) => Promise<void> } | null>(null);
+
+  /**
+   * Forward search: show a selection of the source in the PDF, marking the
+   * selected word on its line.
+   */
+  async function showInPdf(from: number, to: number) {
+    const synctex = synctexFor(result, build);
+    if (!project || !synctex) {
+      showNotice(t("synctex-compile-first"));
+      return;
+    }
+    // Which file and line, counted the way revealLine counts them back.
+    let file = currentFile;
+    let base = 0;
+    if (joined && liveSegments) {
+      const at = locate(liveSegments, from);
+      if (at) {
+        file = at.file;
+        base = liveSegments.find((segment) => segment.file === at.file)?.from ?? 0;
+      }
+    }
+    if (!file) return;
+    const line = docText.slice(base, from).split("\n").length;
+    try {
+      const spot = await ipc.locateInPdf(project.root, synctex, file, line);
+      if (!spot) {
+        showNotice(t("synctex-not-in-pdf"));
+        return;
+      }
+      // Another PDF in the pane: back to the compile's own, which is the one
+      // the spot is in.
+      if (pdfFile !== null) {
+        const own = result?.pdfPath ?? build?.pdfPath;
+        if (own) {
+          pdfData = await ipc.readArtefact(own);
+          pdfFile = null;
+        }
+      }
+      showTab("pdf");
+      updateLayout(layoutTree.openBeside(layout, "pdf", "editor"));
+      await tick();
+      await pdfView?.reveal(spot, docText.slice(from, to));
     } catch (error) {
       failure = describeError(error);
     }
@@ -1188,6 +1369,7 @@
           showHidden: view.showHidden,
           showOther: view.showOther,
           showBuild: view.showBuild,
+          showIgnored: view.showIgnored ?? false,
         };
         ribbonOpen = view.ribbonOpen;
         ribbonHeight = view.ribbonHeight as RibbonHeight;
@@ -1388,6 +1570,12 @@
   /** Comment on the selection, or at the caret. */
   function addComment() {
     const range = editorComponent?.selectionNow() ?? { from: 0, to: 0 };
+    commentOnRange(range.from, range.to);
+  }
+
+  /** Comment on a stretch of the buffer. */
+  function commentOnRange(from: number, to: number) {
+    const range = { from, to };
     withReviewer((author) => {
       reviewPrompt = {
         titleKey: "review-add-comment",
@@ -1458,13 +1646,218 @@
   /** What the review tab lists: read from the text only while it is drawn. */
   const reviewList = $derived.by(() => {
     if (currentFormat !== "latex") {
-      return { rows: [], names: new Map<string, string>(), colours: new Map<string, string>() };
+      return {
+        rows: [] as ReviewRow[],
+        agentRows: [] as ReviewRow[],
+        names: new Map<string, string>(),
+        colours: new Map<string, string>(),
+      };
     }
     const items = reviewItems(docText);
+    const rows = reviewRows(docText, items);
     return {
-      rows: reviewRows(docText, items),
+      // The colleagues' review leaves the agent's suggestions to its own half.
+      rows: rows.filter((row) => !isAgent(row.item)),
+      agentRows: rows.filter((row) => isAgent(row.item) && row.thread === null),
       names: new Map([...authorsIn(entryText), ...authorsIn(docText)]),
       colours: authorColours(items),
+    };
+  });
+
+  // ---------------------------------------------------------------------------
+  // Notes for the agent (ADR-0042)
+
+  let agentNotesNow = $state<ipc.AgentNotes | null>(null);
+  let reviewSection = $state<"colleagues" | "agent">("colleagues");
+  const aiMarksNow = $derived(currentFormat === "latex" ? aiMarks(docText) : []);
+  /** The agent's half shows once an agent is connected or notes exist. */
+  const agentPart = $derived(mcp.running || (agentNotesNow?.notes.length ?? 0) > 0);
+
+  async function loadAgentNotes() {
+    if (!project) {
+      agentNotesNow = null;
+      return;
+    }
+    try {
+      agentNotesNow = await ipc.agentNotes(project.root);
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  $effect(() => {
+    void project?.root;
+    void loadAgentNotes();
+  });
+
+  /** Keep "listening" honest while an agent is connected. */
+  $effect(() => {
+    if (!mcp.running) return;
+    const timer = setInterval(() => {
+      void ipc.mcpStatus().then((status) => (mcp = status)).catch(() => {});
+    }, 15000);
+    return () => clearInterval(timer);
+  });
+
+  /** Where a file's text is in the buffer: all of it, or its joined span. */
+  function fileSpan(file: string): { base: number; end: number } | null {
+    if (!joined) return file === currentFile ? { base: 0, end: docText.length } : null;
+    const parts = (liveSegments ?? []).filter((segment) => segment.file === file);
+    if (parts.length === 0) return null;
+    return {
+      base: Math.min(...parts.map((part) => part.from)),
+      end: Math.max(...parts.map((part) => part.to)),
+    };
+  }
+
+  /** Which file and line a buffer offset is in. */
+  function placeOf(offset: number): { file: string | null; base: number } {
+    if (joined && liveSegments) {
+      const at = locate(liveSegments, offset);
+      if (at) {
+        const base = liveSegments.find((segment) => segment.file === at.file)?.from ?? 0;
+        return { file: at.file, base };
+      }
+    }
+    return { file: currentFile, base: 0 };
+  }
+
+  /** Ask what the note says, and keep it. */
+  function writeAgentNote(anchor: { file: string | null; quote: string; prefix: string; suffix: string; line: number | null }) {
+    reviewPrompt = {
+      titleKey: anchor.quote ? "agent-note-title" : "agent-note-title-general",
+      placeholderKey: "agent-note-placeholder",
+      onvalue: (text) => {
+        const open = project;
+        if (!open) return;
+        void (async () => {
+          try {
+            const person = await signedInPerson().catch(() => null);
+            agentNotesNow = await ipc.agentNoteAdd(open.root, {
+              ...anchor,
+              text,
+              author: person?.name ?? null,
+            });
+            mcp = await ipc.mcpStatus().catch(() => mcp);
+            showNotice(
+              t(
+                agentNotesNow.delivery === "direct"
+                  ? mcp.listening
+                    ? "agent-note-sent-message"
+                    : "agent-note-sent-unheard"
+                  : "agent-note-kept",
+              ),
+            );
+          } catch (error) {
+            failure = describeError(error);
+          }
+        })();
+      },
+    };
+  }
+
+  /** A note about a stretch of the buffer. */
+  function noteForRange(from: number, to: number) {
+    const text = editorApi?.getText() ?? docText;
+    const { file, base } = placeOf(from);
+    writeAgentNote({ file, line: lineAt(text, from, base), ...anchorOf(text, from, to) });
+  }
+
+  /** A note about the paper as a whole. */
+  function noteForPaper() {
+    writeAgentNote({ file: null, line: null, quote: "", prefix: "", suffix: "" });
+  }
+
+  /** Where a note's text is in the buffer now, if it is there. */
+  function noteRange(note: ipc.AgentNote): { from: number; to: number } | null {
+    if (!note.file || !note.quote) return null;
+    const span = fileSpan(note.file);
+    if (!span) return null;
+    return findAnchor(editorApi?.getText() ?? docText, note, note.line, span.base, span.end);
+  }
+
+  async function goToNote(note: ipc.AgentNote) {
+    if (!note.file) return;
+    if (!fileSpan(note.file)) await openFile(note.file);
+    await tick();
+    const range = noteRange(note);
+    showTab("editor");
+    if (range) editorApi?.revealRange(range.from, range.to);
+    else if (note.line) revealLine(note.line, note.file);
+  }
+
+  async function agentNotesDo(change: (root: string) => Promise<ipc.AgentNotes>) {
+    if (!project) return;
+    try {
+      agentNotesNow = await change(project.root);
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  function decideAgent(item: ReviewItem, accept: boolean) {
+    const fresh = freshItem(item);
+    if (!fresh) return;
+    const text = editorApi?.getText() ?? docText;
+    reviewEdits([accept ? agentAcceptEdit(text, fresh) : rejectEdit(text, fresh)]);
+  }
+
+  function decideAllAgent(accept: boolean) {
+    const text = editorApi?.getText() ?? docText;
+    reviewEdits(agentAllEdits(text, editorComponent?.reviewItemsNow() ?? [], accept));
+  }
+
+  /**
+   * The agent's `suggest_change`, crossed over from Rust: written as a
+   * suggestion into the buffer when the file is in it, else into the file.
+   */
+  async function applyAgentSuggestion(args: {
+    find?: string;
+    replace?: string;
+    file?: string;
+    note_id?: string;
+  }): Promise<string> {
+    const open = project;
+    if (!open) throw new Refused("No project is open in yaz.");
+    const note = agentNotesNow?.notes.find((n) => n.id === args.note_id) ?? null;
+    const file = args.file || note?.file || currentFile;
+    if (!file) throw new Refused("Say which file: no note and no open file names one.");
+    const find = args.find ?? "";
+    const replace = args.replace ?? "";
+    const span = fileSpan(file);
+    if (span && editorComponent) {
+      const text = editorApi?.getText() ?? docText;
+      const near = note && note.file === file ? (noteRange(note)?.from ?? null) : null;
+      const edit = suggestionEdit(text, find, replace, near, span.base, span.end);
+      reviewEdits([edit]);
+      await ensureReviewPreamble(AGENT);
+      return `Suggested in ${file}; the author accepts or rejects it in yaz.`;
+    }
+    const text = await readText(open.root, file);
+    const edit = suggestionEdit(text, find, replace);
+    await writeText(open.root, file, text.slice(0, edit.from) + edit.insert + text.slice(edit.to));
+    await ensureReviewPreamble(AGENT);
+    return `Suggested in ${file} (not open in the editor); the author accepts or rejects it in yaz.`;
+  }
+
+  $effect(() => {
+    const stops: Promise<() => void>[] = [
+      listen("agent-notes://changed", () => void loadAgentNotes()),
+      listen<{ id: string; arguments: Record<string, string> }>("agent://suggest", (event) => {
+        const { id, arguments: args } = event.payload;
+        void applyAgentSuggestion(args).then(
+          (said) => ipc.mcpToolResult(id, said, null),
+          (error) =>
+            ipc.mcpToolResult(
+              id,
+              null,
+              error instanceof Refused ? error.message : describeError(error),
+            ),
+        );
+      }),
+    ];
+    return () => {
+      for (const stop of stops) void stop.then((unlisten) => unlisten());
     };
   });
 
@@ -1602,7 +1995,7 @@
         addComment();
         return;
       case "document.recordVersion":
-        askingForMessage = true;
+        startVersion();
         return;
       default:
         // Editor-scoped commands reach CodeMirror instead, and anything else
@@ -2137,6 +2530,7 @@
       showHidden: fileFilters.showHidden,
       showOther: fileFilters.showOther,
       showBuild: fileFilters.showBuild,
+      showIgnored: fileFilters.showIgnored ?? false,
       ribbonOpen,
       ribbonHeight,
       ribbonVertical,
@@ -3664,6 +4058,15 @@ ${entryText}`,
           },
         },
         {
+          labelKey: "files-show-ignored",
+          icon: "list" as const,
+          group: "group-files",
+          checked: fileFilters.showIgnored ?? false,
+          action: () => {
+            fileFilters = { ...fileFilters, showIgnored: !fileFilters.showIgnored };
+          },
+        },
+        {
           labelKey: "files-dim-build",
           icon: "wrench" as const,
           group: "group-files",
@@ -4288,22 +4691,38 @@ ${entryText}`,
               checked: !showRich,
               onclick: () => (setRich(!showRich)),
             },
-            {
-              kind: "action" as const,
-              labelKey: vcs?.enabled ? "vcs-recording" : "vcs-enable",
-              icon: "branch" as const,
-              disabled: !project || vcsBusy,
-              checked: vcs?.enabled,
-              onclick: () => void toggleVcs(),
-            },
+            // A repository needs no switch: its history is there to show.
+            // "Start recording" is for a folder that has none.
+            vcs?.initialised && !vcs.enabled
+              ? {
+                  kind: "action" as const,
+                  labelKey: "vcs-show-history",
+                  icon: "branch" as const,
+                  disabled: !project,
+                  onclick: () => {
+                    updateLayout(layoutTree.openTab(layout, "history"));
+                    showTab("history");
+                    void refreshVcs();
+                  },
+                }
+              : {
+                  kind: "action" as const,
+                  labelKey: vcs?.enabled ? "vcs-recording" : "vcs-enable",
+                  icon: "branch" as const,
+                  disabled: !project || vcsBusy,
+                  checked: vcs?.enabled,
+                  onclick: () => void toggleVcs(),
+                },
             {
               kind: "action" as const,
               labelKey: "vcs-commit-with-message",
               icon: "clock" as const,
-              disabled: !vcs?.enabled || !vcs.dirty || vcsBusy,
-              onclick: () => {
-                askingForMessage = true;
-              },
+              disabled:
+                !(vcs?.enabled || vcs?.initialised) ||
+                Boolean(vcs?.keeper) ||
+                !vcs?.dirty ||
+                vcsBusy,
+              onclick: () => startVersion(),
             },
           ],
         },
@@ -4401,6 +4820,11 @@ ${entryText}`,
     } finally {
       connectionsBusy = false;
     }
+  }
+
+  /** Connect from the Agent review, which only offers it while unconnected. */
+  async function connectAiFromReview(): Promise<void> {
+    if (!mcp.running) await switchAi();
   }
 
   /** Allow the connected agent to write marked text, or take that back. */
@@ -5671,7 +6095,7 @@ ${entryText}`,
       if (own) build = own;
       pdfFile = own ? null : relativePath;
       pdfPages = null;
-      updateLayout(layoutTree.focusTab(layout, "pdf"));
+      updateLayout(layoutTree.openBeside(layout, "pdf", "editor"));
       showTab("pdf");
     } catch (error) {
       failure = describeError(error);
@@ -5764,7 +6188,8 @@ ${entryText}`,
         return false;
       }
       void loadProjectTexts();
-      if (vcs?.enabled) await recordVersion();
+      if (vcs?.enabled && !vcs.keeper) await recordVersion();
+      else if (vcs?.initialised) void refreshVcs();
       return true;
     }
 
@@ -5785,7 +6210,8 @@ ${entryText}`,
       joinedDirty = new Set();
       dirty = false;
       void loadProjectTexts();
-      if (vcs?.enabled) await recordVersion();
+      if (vcs?.enabled && !vcs.keeper) await recordVersion();
+      else if (vcs?.initialised) void refreshVcs();
       return true;
     }
 
@@ -5795,14 +6221,26 @@ ${entryText}`,
     void loadProjectTexts();
     // Recording is part of saving when it is switched on. A save with no edits
     // records nothing, so this does not fill the history with empty versions.
-    if (vcs?.enabled) await recordVersion();
+    if (vcs?.enabled && !vcs.keeper) await recordVersion();
+    else if (vcs?.initialised) void refreshVcs();
     return true;
   }
+
+  /** Whether the compile running now first fetches the TeX files. */
+  let fetching = $state(false);
+  /** Seconds the compile running now has taken so far. */
+  let compileSeconds = $state(0);
 
   async function compile() {
     if (!project || busy) return;
     busy = true;
     failure = null;
+    compileSeconds = 0;
+    fetching = await ipc.compileFetchesFirst().catch(() => false);
+    const started = Date.now();
+    const ticking = setInterval(() => {
+      compileSeconds = Math.round((Date.now() - started) / 1000);
+    }, 1000);
     try {
       // Not against a folder that was not brought up to date: a compile of
       // somebody's typing the folder has not got would show text nobody sees.
@@ -5819,11 +6257,16 @@ ${entryText}`,
       // follow — whatever was being read before.
       pdfFile = null;
       // On a narrow screen the PDF is a swipe away and out of sight, and the
-      // reason to compile was to look at it.
-      if (pdfData) showTab("pdf");
+      // reason to compile was to look at it. On a wide one, beside the text
+      // if no pane shows it.
+      if (pdfData) {
+        showTab("pdf");
+        updateLayout(layoutTree.openBeside(layout, "pdf", "editor"));
+      }
     } catch (error) {
       failure = describeError(error);
     } finally {
+      clearInterval(ticking);
       busy = false;
     }
   }
@@ -5834,6 +6277,43 @@ ${entryText}`,
   the preview keep the props they already had and the workspace stays ignorant
   of what a tab actually is.
 -->
+{#snippet agentSnippet()}
+  <AgentReview
+    notes={agentNotesNow}
+    connected={mcp.running}
+    listening={mcp.listening === true}
+    writeAllowed={mcp.writeAllowed}
+    rows={reviewList.agentRows}
+    marks={aiMarksNow}
+    ondelivery={(delivery) => void agentNotesDo((root) => ipc.agentNotesDelivery(root, delivery))}
+    onsend={() =>
+      void agentNotesDo((root) => ipc.agentNotesSend(root))
+        .then(async () => (mcp = await ipc.mcpStatus().catch(() => mcp)))
+        .then(() =>
+        showNotice(t(mcp.listening ? "agent-notes-sent" : "agent-note-sent-unheard")),
+      )}
+    onnew={() => {
+      const range = editorComponent?.selectionNow();
+      if (range && range.to > range.from) noteForRange(range.from, range.to);
+      else noteForPaper();
+    }}
+    ongonote={(note) => void goToNote(note)}
+    ondone={(note, done) =>
+      void agentNotesDo((root) =>
+        ipc.agentNoteSet(root, note.id, { status: done ? "done" : note.answer ? "answered" : "sent" }),
+      )}
+    onremove={(note) => void agentNotesDo((root) => ipc.agentNoteRemove(root, note.id))}
+    onaccept={(item) => decideAgent(item, true)}
+    onreject={(item) => decideAgent(item, false)}
+    onall={decideAllAgent}
+    ongo={(offset) => {
+      showTab("editor");
+      editorComponent?.goToOffset(offset);
+    }}
+    onconnect={() => void connectAiFromReview()}
+  />
+{/snippet}
+
 {#snippet tabContent(tab: TabId)}
   {#if tab === "editor"}
     {#if currentFile && EditorComponent}
@@ -5856,6 +6336,8 @@ ${entryText}`,
           if (joined && !session) recordJoinedChanges(changes);
         }}
         onSave={save}
+        onShowInPdf={synctexFor(result, build) ? (from, to) => void showInPdf(from, to) : undefined}
+        onNoteForAgent={project ? (from, to) => noteForRange(from, to) : undefined}
         rich={showRich && previewable}
         {formatPreview}
         {numbering}
@@ -5927,7 +6409,11 @@ ${entryText}`,
       name={pdfFile}
       stale={pdfFile === null && build?.stale === true}
       compiling={busy}
+      {fetching}
+      bind:this={pdfView}
       onclickpoint={pdfFile === null ? jumpToSource : undefined}
+      onwordpoint={pdfFile === null ? jumpToWord : undefined}
+      onpick={pdfFile === null && project ? (pick, purpose) => void pickFromPdf(pick, purpose) : undefined}
       onpages={(n) => (pdfPages = n)}
     />
   {:else if tab === "outline"}
@@ -5983,6 +6469,9 @@ ${entryText}`,
         showTab("editor");
         editorComponent?.goToOffset(item.argFrom);
       }}
+      agent={agentPart ? agentSnippet : undefined}
+      section={reviewSection}
+      onsection={(next) => (reviewSection = next)}
     />
   {:else if tab === "tasks"}
     <Tasks
@@ -6004,12 +6493,16 @@ ${entryText}`,
     <History
       status={vcs}
       {commits}
+      changes={vcsChanges}
       busy={vcsBusy}
+      person={versionAuthor}
+      {composeRequest}
       onenable={toggleVcs}
       onrestore={restoreVersion}
-      oncommit={() => {
-        askingForMessage = true;
-      }}
+      oncommit={(message, paths) => void recordVersion(message, paths)}
+      onrefresh={() => void refreshVcs()}
+      ondiff={(path) => ipc.vcsDiff(project!.root, path)}
+      onopen={(path) => void openFile(path)}
     />
   {/if}
 {/snippet}
@@ -6244,20 +6737,6 @@ ${entryText}`,
     />
   {/if}
 
-  {#if askingForMessage}
-    <Prompt
-      titleKey="vcs-commit-title"
-      placeholderKey="vcs-commit-placeholder"
-      hintKey="vcs-commit-hint"
-      onsubmit={(value) => {
-        askingForMessage = false;
-        // Null is a dismissal; an empty string is "you describe it", which is
-        // why they are distinguished rather than both treated as cancel.
-        if (value !== null) void recordVersion(value);
-      }}
-    />
-  {/if}
-
   {#if notice}
     <output class="notice">{notice}</output>
   {/if}
@@ -6266,7 +6745,9 @@ ${entryText}`,
     <StatusBar
       compileMessage={failure ??
         (busy
-          ? t("compile-running-note")
+          ? fetching
+            ? t("compile-running-note")
+            : t("compile-running-seconds", { seconds: compileSeconds })
           : result
           ? result.succeeded
             ? t("compile-succeeded", { seconds: (result.elapsedMs / 1000).toFixed(1) })

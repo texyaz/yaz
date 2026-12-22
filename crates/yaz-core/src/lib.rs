@@ -12,6 +12,7 @@
 #![deny(unsafe_code)]
 #![warn(clippy::all)]
 
+pub mod agent_notes;
 pub mod archive;
 pub mod document;
 pub mod error;

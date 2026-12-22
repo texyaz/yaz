@@ -9620,6 +9620,7 @@ dependencies = [
  "camino",
  "futures-util",
  "getrandom 0.3.4",
+ "ignore",
  "keyring",
  "percent-encoding",
  "reqwest 0.12.28",

@@ -70,6 +70,22 @@ pub struct Location {
     pub line: u32,
 }
 
+/// A place in the PDF, as SyncTeX knows it: a line of type, in PDF points
+/// from the top left of its page.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Spot {
+    /// One-based page number.
+    pub page: u32,
+    /// Left edge.
+    pub x: f64,
+    /// Top edge.
+    pub y: f64,
+    /// Width.
+    pub width: f64,
+    /// Height, from the top of the type to the bottom of its descenders.
+    pub height: f64,
+}
+
 /// What kind of thing a record describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -283,6 +299,67 @@ impl SyncTex {
             .filter(|(_, record)| record.parent == parent && record.kind == kind)
             .min_by(|a, b| a.1.distance(h, v).total_cmp(&b.1.distance(h, v)))
             .map(|(index, _)| index)
+    }
+
+    /// Where a line of a source file was set: forward search.
+    ///
+    /// `is_file` says whether an input, as the engine recorded it, is the
+    /// file meant — the engine's paths and the editor's differ in form.
+    /// The answer is the first place on the earliest page where material from
+    /// that line sits, widened to the line of type around it. A line that set
+    /// nothing (a comment, a blank line) answers with the next line after it
+    /// that did, in the same file.
+    pub fn locate_in_pdf(&self, is_file: impl Fn(&Utf8Path) -> bool, line: u32) -> Option<Spot> {
+        let tags: Vec<u32> = self
+            .inputs
+            .iter()
+            .filter(|(_, path)| is_file(path))
+            .map(|(tag, _)| *tag)
+            .collect();
+        if tags.is_empty() {
+            return None;
+        }
+        // The nearest line at or after the one asked for that set anything.
+        let mut best: Option<(u32, u32, usize)> = None; // (line, page, index)
+        let mut pages: Vec<&u32> = self.pages.keys().collect();
+        pages.sort();
+        for page in pages {
+            for (index, record) in self.pages[page].iter().enumerate() {
+                if !tags.contains(&record.tag) || record.line < line || record.kind == Kind::Marker
+                {
+                    continue;
+                }
+                let better = match best {
+                    None => true,
+                    Some((best_line, _, _)) => record.line < best_line,
+                };
+                if better {
+                    best = Some((record.line, *page, index));
+                }
+            }
+        }
+        let (_, page, index) = best?;
+        let records = &self.pages[&page];
+        // Material inside a line of type has no height of its own worth
+        // drawing; its enclosing horizontal box is the line.
+        let mut at = index;
+        while records[at].height + records[at].depth <= 0.0 {
+            match records[at].parent {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+        let record = &records[at];
+        let point = |sp: f64, offset: f64| (sp * self.unit + offset) / SP_PER_PDF_POINT;
+        let top = point(record.v - record.height, self.y_offset);
+        let bottom = point(record.v + record.depth, self.y_offset);
+        Some(Spot {
+            page,
+            x: point(record.h, self.x_offset),
+            y: top,
+            width: record.width * self.unit / SP_PER_PDF_POINT,
+            height: (bottom - top).max(1.0),
+        })
     }
 
     /// The files the document was built from, by tag.

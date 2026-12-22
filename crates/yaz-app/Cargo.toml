@@ -71,6 +71,9 @@ percent-encoding = "2"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 walkdir.workspace = true
+# What `.gitignore` leaves out of the file list. Already in the tree (it is
+# what a few build tools use), pure Rust.
+ignore = "0.4"
 # The plugin host is async: Zotero probing must not block the command thread,
 # and the library is shared state behind an RwLock.
 tokio = { workspace = true, features = ["net", "signal"] }

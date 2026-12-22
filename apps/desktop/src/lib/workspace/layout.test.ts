@@ -18,6 +18,7 @@ import {
   leaf,
   leaves,
   moveTab,
+  openBeside,
   openTab,
   openTabs,
   serialise,
@@ -224,5 +225,33 @@ describe("layout", () => {
     const total = after.sizes.reduce((sum, size) => sum + size, 0);
     expect(total).toBeCloseTo(1, 5);
     expect(after.sizes).toHaveLength(2);
+  });
+});
+
+describe("openBeside", () => {
+  it("puts a tab that is not open in a new pane beside the one named", () => {
+    const tree: Node = {
+      kind: "split",
+      direction: "row",
+      children: [leaf(["files"]), leaf(["editor"])],
+      sizes: [0.4, 0.6],
+    };
+    const next = openBeside(tree, "pdf", "editor");
+    expect(leaves(next).map((pane) => pane.tabs)).toEqual([
+      ["files"],
+      ["editor"],
+      ["pdf"],
+    ]);
+    expect(leaves(next)[2]?.active).toBe("pdf");
+  });
+
+  it("only focuses a tab that is open already", () => {
+    const tree = sideBySide();
+    expect(leaves(openBeside(tree, "pdf", "editor"))).toHaveLength(2);
+  });
+
+  it("opens it as any tab when the other is not open", () => {
+    const next = openBeside(leaf(["files"]), "pdf", "editor");
+    expect(openTabs(next)).toEqual(["files", "pdf"]);
   });
 });

@@ -170,6 +170,29 @@ export function openTab(node: Node, tab: TabId, targetPane?: string): Node {
   return placed ?? leaf([tab]);
 }
 
+/**
+ * Show a tab beside another: focus it where it is, or, where it is not open,
+ * in a new pane to the right of the pane holding `beside`. A PDF opened from
+ * the file list belongs next to the text, not behind it as a tab of its pane.
+ * With `beside` not open either, it is an ordinary {@link openTab}.
+ */
+export function openBeside(node: Node, tab: TabId, beside: TabId): Node {
+  if (isOpen(node, tab)) return focusTab(node, tab);
+  if (!isOpen(node, beside)) return openTab(node, tab);
+  return (
+    mapNode(node, (pane) =>
+      pane.tabs.includes(beside)
+        ? {
+            kind: "split",
+            direction: "row",
+            children: [pane, leaf([tab])],
+            sizes: [0.5, 0.5],
+          }
+        : pane,
+    ) ?? leaf([tab])
+  );
+}
+
 /** Resize the split that owns `paneId`, at the boundary after `index`. */
 export function resize(node: Node, splitPath: number[], sizes: number[]): Node {
   if (splitPath.length === 0) {

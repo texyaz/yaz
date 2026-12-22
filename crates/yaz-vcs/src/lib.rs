@@ -144,6 +144,22 @@ pub struct Status {
     pub dirty: bool,
     /// The most recent version, when there is one.
     pub head: Option<Commit>,
+    /// The branch the project is on, when the backend has branches and the
+    /// project is on one.
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+/// Whom a version is recorded in the name of, when not the backend's own
+/// identity: the person signed in at a server, whose sandbox has none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Author {
+    /// The name, as a person writes it.
+    pub name: String,
+    /// The e-mail address; empty where the sign-in has none.
+    #[serde(default)]
+    pub email: String,
 }
 
 /// A project's history.
@@ -184,6 +200,26 @@ pub trait VersionControl: Send + Sync {
         paths: &[&Utf8Path],
     ) -> Result<Option<Commit>> {
         let _ = (root, message, paths);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
+
+    /// [`commit_files`](Self::commit_files), in somebody's name. With no
+    /// author it is the backend's own identity, as there.
+    fn commit_files_as(
+        &self,
+        root: &Utf8Path,
+        message: &str,
+        paths: &[&Utf8Path],
+        author: Option<&Author>,
+    ) -> Result<Option<Commit>> {
+        let _ = author;
+        self.commit_files(root, message, paths)
+    }
+
+    /// How one file differs from the last recorded version, as a unified
+    /// diff. A new file is all added lines.
+    fn diff(&self, root: &Utf8Path, path: &Utf8Path) -> Result<String> {
+        let _ = (root, path);
         Err(Error::NotImplemented { backend: self.id() })
     }
 

@@ -20,7 +20,7 @@
 use camino::Utf8Path;
 use std::process::Command;
 
-use crate::{ChangeKind, Commit, Error, FileChange, Result, Status, VersionControl};
+use crate::{Author, ChangeKind, Commit, Error, FileChange, Result, Status, VersionControl};
 
 /// Version control backed by `git`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -63,6 +63,48 @@ fn run(root: &Utf8Path, args: &[&str]) -> Result<String> {
 
     let output = command.output()?;
     if !output.status.success() {
+        return Err(Error::Tool {
+            tool: "git",
+            detail: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The empty file `git diff --no-index` compares a new file with.
+#[cfg(windows)]
+const NULL_DEVICE: &str = "NUL";
+#[cfg(not(windows))]
+const NULL_DEVICE: &str = "/dev/null";
+
+/// How much of a diff is handed on: enough for any edit to a text, and a
+/// bound on what a file of data can send to a page.
+const DIFF_LIMIT: usize = 512 * 1024;
+
+/// A diff cut to [`DIFF_LIMIT`], at a line.
+fn clip(text: String) -> String {
+    if text.len() <= DIFF_LIMIT {
+        return text;
+    }
+    let mut end = DIFF_LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = text[..end].rfind('\n').map_or(end, |line| line + 1);
+    format!("{}…\n", &text[..cut])
+}
+
+/// [`run`] for a command whose exit status 1 is an answer: `diff --no-index`
+/// says "these differ" with it.
+fn run_answering(root: &Utf8Path, args: &[&str]) -> Result<String> {
+    let mut command = Command::new("git");
+    command
+        .current_dir(root.as_std_path())
+        .args(args)
+        .stdin(std::process::Stdio::null());
+    suppress_console(&mut command);
+    let output = command.output()?;
+    if !matches!(output.status.code(), Some(0 | 1)) {
         return Err(Error::Tool {
             tool: "git",
             detail: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
@@ -124,6 +166,7 @@ impl VersionControl for Git {
                 initialised: false,
                 dirty: false,
                 head: None,
+                branch: None,
             });
         }
         if !git_exists() {
@@ -134,11 +177,19 @@ impl VersionControl for Git {
         // A repository with no commits yet has no HEAD, and asking for one is an
         // error rather than an empty answer.
         let head = self.history(root, 1)?.into_iter().next();
+        // `symbolic-ref` rather than `rev-parse`: it names the branch of a
+        // repository with no commits yet too, and says nothing when HEAD is
+        // detached, which is no branch.
+        let branch = run(root, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .ok()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
 
         Ok(Status {
             initialised: true,
             dirty,
             head,
+            branch,
         })
     }
 
@@ -212,6 +263,16 @@ impl VersionControl for Git {
         message: &str,
         paths: &[&Utf8Path],
     ) -> Result<Option<Commit>> {
+        self.commit_files_as(root, message, paths, None)
+    }
+
+    fn commit_files_as(
+        &self,
+        root: &Utf8Path,
+        message: &str,
+        paths: &[&Utf8Path],
+        author: Option<&Author>,
+    ) -> Result<Option<Commit>> {
         if !root.join(".git").as_std_path().exists() {
             return Err(Error::NotInitialised);
         }
@@ -231,10 +292,56 @@ impl VersionControl for Git {
         // A pathspec on `commit` means `--only`: these files, whatever else
         // happens to be staged. Hooks run as for any commit — the paper's
         // `commit-msg` hook is one of the white-box guarantees (ADR-0037).
-        let mut commit = vec!["commit", "--message", message, "--"];
+        // In the author's name for both author and committer: the identity is
+        // given for this one command, so the repository's own configuration
+        // is never touched, and a sandbox without any still records.
+        let identity = author.map(|author| {
+            (
+                format!("user.name={}", author.name.trim()),
+                format!("user.email={}", author.email.trim()),
+            )
+        });
+        let mut commit: Vec<&str> = Vec::new();
+        if let Some((name, email)) = &identity {
+            commit.extend(["-c", name, "-c", email]);
+        }
+        commit.extend(["commit", "--message", message, "--"]);
         commit.extend(paths.iter().map(|path| path.as_str()));
         run(root, &commit)?;
         Ok(self.history(root, 1)?.into_iter().next())
+    }
+
+    fn diff(&self, root: &Utf8Path, path: &Utf8Path) -> Result<String> {
+        if !root.join(".git").as_std_path().exists() {
+            return Err(Error::NotInitialised);
+        }
+        let tracked = run(root, &["ls-files", "--", path.as_str()])?;
+        let text = if tracked.trim().is_empty() {
+            // Not in the repository yet: all of it is new. `--no-index` says
+            // so with an exit status of 1, which is its answer, not a failure.
+            run_answering(
+                root,
+                &[
+                    "diff",
+                    "--no-color",
+                    "--no-index",
+                    "--",
+                    NULL_DEVICE,
+                    path.as_str(),
+                ],
+            )?
+        } else {
+            match run(root, &["diff", "--no-color", "HEAD", "--", path.as_str()]) {
+                Ok(text) => text,
+                // No commit yet to compare with: what is staged is all there is.
+                Err(Error::Tool { .. }) => run(
+                    root,
+                    &["diff", "--no-color", "--cached", "--", path.as_str()],
+                )?,
+                Err(other) => return Err(other),
+            }
+        };
+        Ok(clip(text))
     }
 
     fn history(&self, root: &Utf8Path, limit: usize) -> Result<Vec<Commit>> {

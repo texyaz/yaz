@@ -34,6 +34,7 @@ error-no-dialog = There is no save dialog here to keep { $detail } with.
 compile-run = Compile
 compile-running = Compiling…
 compile-running-note = Compiling… The first compile on a machine fetches the TeX files it needs, which can take a few minutes.
+compile-running-seconds = Compiling… { $seconds }s
 compile-succeeded = Compiled in { $seconds }s.
 compile-failed = Compilation failed.
 compile-diagnostics-count = { $count } error(s)
@@ -367,6 +368,26 @@ vcs-error-io = A file could not be read or written.
 vcs-error-unknown-backend = Unknown version control system.
 vcs-error-message = A version needs a message, and not a very long one.
 vcs-error-paths = A version can only name files inside the project.
+vcs-show-history = Version history
+vcs-refresh = Refresh
+vcs-version-count = Versions: { $count }
+vcs-own-repository = The project's own Git history. yaz reads it and adds a version only when you save one here.
+vcs-kept-by = Versions of this project are saved in { $who }. yaz shows them and does not save any itself.
+vcs-changes = Changed files ({ $count })
+vcs-no-changes = Nothing has changed since the last version.
+vcs-versions = Versions
+vcs-show-diff = Show what changed
+vcs-open-file = Open
+vcs-diff-failed = The changes could not be read.
+vcs-diff-empty = No changes in the text (a change of mode, or a binary file).
+vcs-commit-as = Saved as { $name } { $email }
+vcs-commit-as-machine = Saved with this machine's Git identity
+vcs-choose-texts = Texts
+vcs-choose-all = All
+vcs-choose-none = None
+vcs-commit-cancel = Cancel
+vcs-commit-save = Save ({ $count })
+vcs-error-kept-elsewhere = Versions of this project are saved elsewhere, not in yaz.
 error-no-project = Open a project first.
 error-journal-entry = That entry is too large to remember.
 workspace-tab-history = History
@@ -419,6 +440,8 @@ files-unpin = Let the file list collapse
 ## Following the PDF back to the source
 
 synctex-outside-project = That came from { $path }, which is outside this project.
+synctex-compile-first = Compile first: there is no PDF to show this in.
+synctex-not-in-pdf = This part does not appear in the PDF (a comment or the preamble, perhaps).
 
 ## Appearance
 
@@ -491,6 +514,7 @@ format-heading-1 = Heading 1
 format-heading-2 = Heading 2
 format-heading-3 = Heading 3
 format-clear = Clear formatting
+format-show-in-pdf = Show in the PDF
 format-bar = Formatting
 format-family = Font
 format-family-default = Document font
@@ -646,7 +670,7 @@ connections-ai-connect = Connect AI agent
 connections-ai-disconnect = Disconnect AI agent
 connections-ai-allow-writing = Allow AI to write
 connections-ai-forbid-writing = Stop AI from writing
-connections-ai-connected = AI connection ready. Start Claude Code in this paper's folder; it finds yaz through { $file }. The agent can read; to let it insert text, click "Allow AI to write".
+connections-ai-connected = AI connection ready. Start Claude Code in this paper's folder; it finds yaz through { $file }. The agent can read; to let it insert text or suggest changes, click "Allow AI to write". For notes from the Review tab to reach the session directly, start it with: MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels server:yaz-notes
 connections-ai-disconnected = AI agent disconnected. It can no longer read or change this paper.
 connections-ai-writing-allowed = The AI may now insert text — only marked \ai[…], and never \proofed.
 connections-ai-writing-forbidden = The AI can no longer change the paper.
@@ -666,6 +690,7 @@ ribbon-compact = Compact ribbon
 files-show-hidden = Hidden folders
 files-show-other = Other file types
 files-show-build = Build files
+files-show-ignored = Ignored files
 files-dim-build = Dim build files
 files-expand = Open { $name }
 files-collapse = Close { $name }
@@ -1019,10 +1044,7 @@ files-delete-confirm = Delete { $name }?
 files-delete-detail = It goes to the recycle bin, so you can get it back.
 files-deleted = { $name } was moved to the recycle bin.
 files-upload = Upload files…
-files-uploaded = { $count ->
-    [one] One file uploaded.
-   *[other] { $count } files uploaded.
-}
+files-uploaded = Uploaded: { $count }
 files-upload-too-large = { $name } was not uploaded: it is larger than 50 MB.
 files-upload-bad-name = { $name } was not uploaded: that is not a name a file can have here.
 files-download-project = Download project as zip
@@ -1173,3 +1195,46 @@ meta-defined-in = Defined in { $file }. Open that file to change it.
 meta-from-macro = Comes from a macro defined in { $file }. Change it there.
 meta-several-authors = Several authors, in { $file }. Change them there.
 meta-from-settings = Comes from the [document] table in yaz.toml, which the paper service keeps current.
+
+# Notes for the agent (ADR-0042)
+format-note-for-agent = For the agent
+format-agent-short = Agent
+pdf-pick-cancel = Cancel
+pdf-pick-not-found = This passage could not be found in the source. Compile again, or select it in the editor.
+review-section-colleagues = Colleagues
+review-section-agent = Agent
+agent-review-delivery = Notes to the agent
+agent-review-direct = Directly
+agent-review-collected = Collected
+agent-review-send = Send to the agent ({ $count })
+agent-review-new = New note
+agent-review-not-connected = No agent is connected. Connect one, then start Claude Code in the paper's folder.
+agent-review-listening = The agent is listening: notes reach its session as they are sent.
+agent-review-not-listening = The agent is connected but not listening. Start Claude Code in the paper's folder with: MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels server:yaz-notes — or tell it "work through the notes in yaz".
+agent-review-no-writing = Writing is switched off, so the agent cannot suggest changes yet (Connections → Allow AI to write).
+agent-review-show-notes = Notes
+agent-review-show-done = Done ones
+agent-review-show-suggestions = Suggestions ({ $count })
+agent-review-show-ai = AI text to check ({ $count })
+agent-review-show-proofed = Proofed ({ $count })
+agent-review-notes = Notes
+agent-review-no-notes = No notes yet. Select text in the editor or the PDF and choose "For the agent".
+agent-review-suggestions = The agent's suggestions
+agent-review-no-suggestions = No suggestions from the agent in this document.
+agent-review-ai = AI sentences
+agent-note-waiting = waiting
+agent-note-sent = sent
+agent-note-answered = answered
+agent-note-done = done
+agent-note-whole-paper = the whole paper
+agent-note-answer = Agent
+agent-note-finish = Done
+agent-note-reopen = Open again
+agent-note-remove = Remove
+agent-note-title = Note for the agent about the selection
+agent-note-title-general = Note for the agent about the paper
+agent-note-placeholder = What should the agent do? e.g. "Shorter", "Cite the source here"
+agent-note-sent-message = Sent to the agent.
+agent-note-sent-unheard = Sent. The agent is not listening right now; it sees the note when asked to look.
+agent-note-kept = Note kept. Send it with the others from Review → Agent.
+agent-notes-sent = Sent to the agent.

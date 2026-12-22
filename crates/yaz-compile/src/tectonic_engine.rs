@@ -30,6 +30,17 @@ use yaz_core::project::Project;
 
 use crate::engine::{CompileEngine, CompileOutput};
 
+/// Whether Tectonic has fetched its support files on this machine: the
+/// format it builds on the first compile is in its cache. Until then a
+/// compile downloads them first, which takes minutes.
+pub fn support_files_fetched() -> bool {
+    PersistentConfig::open(false)
+        .ok()
+        .and_then(|config| config.format_cache_path().ok())
+        .and_then(|path| std::fs::read_dir(path).ok())
+        .is_some_and(|mut entries| entries.next().is_some())
+}
+
 /// Compiles documents with the embedded Tectonic engine.
 #[derive(Debug, Default)]
 pub struct TectonicEngine {

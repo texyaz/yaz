@@ -116,6 +116,13 @@
      */
     onChange: (text: string, changes: Change[]) => void;
     onSave: () => void;
+    /**
+     * Show a stretch of the buffer in the PDF. Offers a PDF button on the
+     * formatting bar while it is set.
+     */
+    onShowInPdf?: ((from: number, to: number) => void) | undefined;
+    /** Write a note for the agent about a stretch (ADR-0042). */
+    onNoteForAgent?: ((from: number, to: number) => void) | undefined;
     vimMode: boolean;
     /** Render LaTeX as styled text. Decorations over the same buffer. */
     rich: boolean;
@@ -397,6 +404,8 @@
     docId,
     onChange,
     onSave,
+    onShowInPdf,
+    onNoteForAgent,
     vimMode,
     rich,
     numbering,
@@ -1321,6 +1330,18 @@
     oncolour={(colour: TextColour | null) =>
       applyFormat((text, from, to) => setColour(text, from, to, colour))}
     onclear={() => applyFormat(clearFormatting)}
+    onpdf={onShowInPdf
+      ? () => {
+          const range = view?.state.selection.main;
+          if (range) onShowInPdf(range.from, range.to);
+        }
+      : undefined}
+    onagent={onNoteForAgent
+      ? () => {
+          const range = view?.state.selection.main;
+          if (range) onNoteForAgent(range.from, range.to);
+        }
+      : undefined}
   />
 {/if}
 
