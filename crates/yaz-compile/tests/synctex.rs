@@ -132,3 +132,63 @@ fn has_nothing_to_say_about_an_empty_database() {
     let parsed = SyncTex::parse("SyncTeX Version:1\nContent:\n").expect("it parses");
     assert_eq!(parsed.locate(1, 0.0, 0.0), None);
 }
+
+/// Where a line of `probe.tex` was typeset, or `None`.
+fn spot_of(line: u32) -> Option<(u32, f64)> {
+    fixture()
+        .find(|path| path.as_str().ends_with("probe.tex"), line)
+        .map(|spot| (spot.page, spot.y))
+}
+
+#[test]
+fn finds_where_a_line_was_typeset() {
+    // Forward search is the inverse of the clicks above: the line a click at
+    // y = 85 answers with is typeset around y = 85.
+    let (page, y) = spot_of(5).expect("line 5 is typeset");
+    assert_eq!(page, 1);
+    assert!((60.0..=90.0).contains(&y), "line 5 at y = {y}");
+
+    let (page, y) = spot_of(8).expect("line 8 is typeset");
+    assert_eq!(page, 1);
+    assert!((200.0..=250.0).contains(&y), "line 8 at y = {y}");
+
+    assert_eq!(
+        spot_of(10).map(|(page, _)| page),
+        Some(2),
+        "the second page"
+    );
+}
+
+#[test]
+fn takes_the_page_a_chapter_starts_on_not_the_pages_it_cleared() {
+    // Line 3 is `\chapter{…}`. Reading it shipped page 1 (its box, a running
+    // head, a kern at the origin) before the heading was set on page 2, whose
+    // own box is shipped later, while line 9 is read.
+    let database = SyncTex::parse(
+        "SyncTeX Version:1\nInput:1:/p/a.tex\nMagnification:1000\nUnit:1\n\
+         X Offset:0\nY Offset:0\nContent:\n\
+         {1\n[1,3:4736286,50000000:30000000,45000000,0\nk1,3:1,4736287:100\n\
+         g1,3:9000000,4291591\n]\n}1\n\
+         {2\n[1,9:4736286,50000000:30000000,45000000,0\n\
+         (1,3:5594040,11230136:28902538,943297,263687\n)\n]\n}2\n",
+    )
+    .expect("the database parses");
+    let spot = database
+        .find(|path| path.as_str() == "/p/a.tex", 3)
+        .expect("the heading is found");
+    assert_eq!(spot.page, 2);
+    assert!((150.0..=160.0).contains(&spot.y), "y = {}", spot.y);
+}
+
+#[test]
+fn has_nothing_to_say_after_the_last_typeset_line() {
+    assert_eq!(spot_of(40), None);
+}
+
+#[test]
+fn has_nothing_to_say_about_a_file_that_was_not_an_input() {
+    assert_eq!(
+        fixture().find(|path| path.as_str().ends_with("other.tex"), 5),
+        None
+    );
+}

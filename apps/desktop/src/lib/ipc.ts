@@ -254,6 +254,34 @@ export interface SourceLocation {
  * when the database has nothing to say, which is what a click on a blank part
  * of a page is.
  */
+/** Where in the PDF a line of the source was typeset. */
+export interface PdfLocation {
+  /** One-based page number. */
+  page: number;
+  /** PDF points from the left edge of the page. */
+  x: number;
+  /** PDF points from the top edge of the page. */
+  y: number;
+}
+
+/**
+ * Forward search: where a line of a project file was typeset, or null when
+ * the last compile left no record of it.
+ */
+export async function locateInPdf(
+  root: string,
+  synctexPath: string,
+  relativePath: string,
+  line: number,
+): Promise<PdfLocation | null> {
+  return invoke<PdfLocation | null>("locate_in_pdf", {
+    root,
+    synctexPath,
+    relativePath,
+    line,
+  });
+}
+
 export async function locateInSource(
   root: string,
   synctexPath: string,

@@ -13,7 +13,7 @@
 <script lang="ts">
   import { t } from "./i18n";
   import { headings, plainText, type Heading } from "./editor/structure";
-  import { sectionNumbers } from "./editor/semantics";
+  import { appendixAt, sectionNumbers } from "./editor/semantics";
 
   interface Props {
     /** The buffer contents. */
@@ -41,7 +41,7 @@
    * typesetting, and a wrong one in the one place a reader trusts numbers is
    * worse than none.
    */
-  const numbers = $derived(sectionNumbers(found));
+  const numbers = $derived(sectionNumbers(found, appendixAt(doc)));
 
   /**
    * The heading the caret is inside: the last one that starts before it.

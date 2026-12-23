@@ -50,7 +50,7 @@ import {
 import type { Suggestion, Trigger } from "./completion";
 import { glossaryEntries } from "./generated";
 import type { Entry } from "./generated";
-import { sectionNumbers } from "./semantics";
+import { appendixAt, sectionNumbers } from "./semantics";
 import { braceCommands, headings, plainText } from "./structure";
 import { bibliography } from "./semanticView";
 import { environmentsOfKind, knownCommands } from "./vocabulary";
@@ -156,7 +156,7 @@ function namedThings(text: string): Map<number, string> {
   const named = new Map<number, string>();
 
   const found = headings(text);
-  const numbers = sectionNumbers(found);
+  const numbers = sectionNumbers(found, appendixAt(text));
   for (const heading of found) {
     const number = numbers.get(heading.from);
     const title = plainText(heading.title);

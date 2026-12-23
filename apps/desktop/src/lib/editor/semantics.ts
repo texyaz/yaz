@@ -195,17 +195,30 @@ function pastLeading(
  */
 export function sectionNumbers(
   headings: readonly Heading[],
+  appendix: number | null = null,
 ): Map<number, string> {
   const numbers = new Map<number, string>();
   // One counter per level, indexed as `Heading.level`.
   const counters = [0, 0, 0, 0, 0, 0, 0];
   /** Levels that carry a number in the standard classes. */
   const DEEPEST_NUMBERED = 4;
+  // `\appendix` restarts the document's top level — chapters in a book,
+  // sections in an article — and letters it: A, B, A.1.
+  const top = Math.min(
+    ...headings
+      .filter((heading) => !heading.starred && heading.level > 0)
+      .map((heading) => heading.level),
+  );
+  let lettered = false;
 
   for (const heading of headings) {
     if (heading.starred || heading.level === 0) continue;
     if (heading.level > DEEPEST_NUMBERED) continue;
 
+    if (!lettered && appendix !== null && heading.from > appendix) {
+      lettered = true;
+      counters[top] = 0;
+    }
     counters[heading.level] = (counters[heading.level] ?? 0) + 1;
     for (
       let deeper = heading.level + 1;
@@ -222,12 +235,36 @@ export function sectionNumbers(
     // Only leading ones are dropped. A `\subsection` that appears before any
     // `\section` really does print "1.0.1", and that zero is the document
     // saying something rather than the counter never having started.
-    const parts = counters.slice(1, heading.level + 1);
+    const parts: (number | string)[] = counters.slice(1, heading.level + 1);
+    if (lettered && heading.level >= top) {
+      parts[top - 1] = letter(counters[top] ?? 0);
+    }
     while (parts.length > 1 && parts[0] === 0) parts.shift();
     numbers.set(heading.from, parts.join("."));
   }
 
   return numbers;
+}
+
+/** A counter as `\Alph` prints it: 1 is A, 26 is Z. */
+function letter(value: number): string {
+  return value >= 1 && value <= 26
+    ? String.fromCharCode(64 + value)
+    : String(value);
+}
+
+/**
+ * Where the document's `\appendix` stands, or null when it has none.
+ *
+ * The headings after it are numbered A, B, … and a reference to one of its
+ * chapters says "Anhang A".
+ */
+export function appendixAt(text: string): number | null {
+  for (const token of tokensIn(text)) {
+    if (token.kind === Kind.Command && token.name === "appendix")
+      return token.at;
+  }
+  return null;
 }
 
 /** What a label names, and how to describe it. */
@@ -247,6 +284,14 @@ export interface Target {
    * no catalogue of the interface's can know it.
    */
   name?: string;
+  /**
+   * The heading command it belongs to, without the backslash, for a heading.
+   *
+   * What a `\cref` calls it depends on it: a chapter is "Kapitel" and a
+   * section "Abschnitt", though both are headings. A chapter after
+   * `\appendix` is `appendix` here, because it is called "Anhang".
+   */
+  heading?: string;
   /** Where to go when the reference is clicked. */
   at: number;
 }
@@ -283,7 +328,23 @@ export function targets(
   }[],
   captions: readonly Occurrence[],
 ): Map<string, Target> {
-  const numbers = sectionNumbers(headings);
+  const appendix = appendixAt(text);
+  const numbers = sectionNumbers(headings, appendix);
+  // The level the appendix letters: chapters in a book, sections in an article.
+  const top = Math.min(
+    ...headings
+      .filter((heading) => !heading.starred && heading.level > 0)
+      .map((heading) => heading.level),
+  );
+  // Parts have a counter of their own, printed in Roman numerals by every
+  // standard class: `\cref` to the second part prints "Teil II".
+  const partNumbers = new Map<number, string>();
+  let parts = 0;
+  for (const heading of headings) {
+    if (heading.level !== 0 || heading.starred) continue;
+    parts += 1;
+    partNumbers.set(heading.from, romanNumeral(parts));
+  }
   const found = new Map<string, Target>();
 
   // Float counters run separately from the section counters, and in the
@@ -335,9 +396,21 @@ export function targets(
     const heading = lastHeadingBefore(headings, label.from);
     found.set(label.key, {
       key: label.key,
-      number: heading ? (numbers.get(heading.from) ?? null) : null,
+      number: heading
+        ? (numbers.get(heading.from) ?? partNumbers.get(heading.from) ?? null)
+        : null,
       title: heading ? plainText(heading.title) : "",
       kind: heading ? "heading" : "unknown",
+      ...(heading
+        ? {
+            heading:
+              appendix !== null &&
+              heading.from > appendix &&
+              heading.level === top
+                ? "appendix"
+                : heading.command,
+          }
+        : {}),
       at: heading ? heading.titleFrom : label.from,
     });
   }
@@ -553,6 +626,199 @@ function romanNumeral(value: number): string {
     }
   }
   return out;
+}
+
+/** The document languages whose words for references this knows. */
+export type ReferenceLanguage = "de" | "en";
+
+/** What `cleveref` prints for each kind of target: singular and plural. */
+const REFERENCE_WORDS: Record<
+  ReferenceLanguage,
+  Record<string, readonly [string, string]>
+> = {
+  de: {
+    part: ["Teil", "Teile"],
+    chapter: ["Kapitel", "Kapitel"],
+    section: ["Abschnitt", "Abschnitte"],
+    paragraph: ["Absatz", "Absätze"],
+    appendix: ["Anhang", "Anhänge"],
+    figure: ["Abbildung", "Abbildungen"],
+    table: ["Tabelle", "Tabellen"],
+    equation: ["Gleichung", "Gleichungen"],
+  },
+  en: {
+    part: ["part", "parts"],
+    chapter: ["chapter", "chapters"],
+    section: ["section", "sections"],
+    paragraph: ["paragraph", "paragraphs"],
+    appendix: ["appendix", "appendices"],
+    figure: ["figure", "figures"],
+    table: ["table", "tables"],
+    equation: ["equation", "equations"],
+  },
+};
+
+/** How `cleveref` joins a list in each language: between, and before the last. */
+export const REFERENCE_CONJUNCTIONS: Record<
+  ReferenceLanguage,
+  { between: string; last: string; pair: string; range: string }
+> = {
+  de: { between: ", ", last: " und ", pair: " und ", range: " bis " },
+  en: { between: ", ", last: " and ", pair: " and ", range: " to " },
+};
+
+/**
+ * Whether two numbers follow one another, as `cleveref` judges it when it
+ * shortens "2, 3, 4" to "2 bis 4": the same prefix, and the last place one
+ * more — in digits, Roman numerals or letters.
+ */
+export function follows(before: string, after: string): boolean {
+  const split = (value: string): [string, number] | null => {
+    const at = value.lastIndexOf(".");
+    const prefix = value.slice(0, at + 1);
+    const last = value.slice(at + 1);
+    if (/^\d+$/.test(last)) return [prefix, Number(last)];
+    if (/^[IVXLCDM]+$/.test(last)) return [`${prefix}roman:`, fromRoman(last)];
+    if (/^[A-Z]$/.test(last))
+      return [`${prefix}letter:`, last.charCodeAt(0) - 64];
+    return null;
+  };
+  const a = split(before);
+  const b = split(after);
+  return !!a && !!b && a[0] === b[0] && b[1] === a[1] + 1;
+}
+
+/** The value of a Roman numeral. */
+function fromRoman(numeral: string): number {
+  const values: Record<string, number> = {
+    I: 1,
+    V: 5,
+    X: 10,
+    L: 50,
+    C: 100,
+    D: 500,
+    M: 1000,
+  };
+  let total = 0;
+  for (let i = 0; i < numeral.length; i += 1) {
+    const value = values[numeral[i]!] ?? 0;
+    const next = values[numeral[i + 1] ?? ""] ?? 0;
+    total += value < next ? -value : value;
+  }
+  return total;
+}
+
+/** What the references in a document call things, read from its preamble. */
+export interface ReferenceNames {
+  /** The document's language, where it says; null when it does not. */
+  language: ReferenceLanguage | null;
+  /**
+   * The document's own words, by counter: `\crefname{hypothesis}{Hypothese}{Hypothesen}`.
+   */
+  own: Map<string, readonly [string, string]>;
+}
+
+/** The language a name in `babel`'s or `cleveref`'s options stands for. */
+function languageOf(option: string): ReferenceLanguage | null {
+  if (/^(n?german|austrian|naustrian|swissgerman|nswissgerman)$/.test(option))
+    return "de";
+  if (
+    /^(english|british|american|usenglish|ukenglish|australian|canadian|newzealand)$/i.test(
+      option,
+    )
+  )
+    return "en";
+  return null;
+}
+
+/**
+ * The words a document's references print, as `cleveref` would choose them.
+ *
+ * The language is the document's, not the interface's: a German thesis edited
+ * in an English interface still prints "Kapitel 2". `cleveref`'s own option
+ * decides it where given; otherwise `babel`'s, where the last language named is
+ * the main one.
+ */
+export function referenceNames(text: string): ReferenceNames {
+  const preamble = text.slice(0, Math.min(text.length, 65536));
+  const options = (pkg: string): string[] => {
+    const found = new RegExp(
+      `\\\\usepackage\\s*\\[([^\\]]*)\\]\\s*\\{[^}]*\\b${pkg}\\b[^}]*\\}`,
+    ).exec(preamble);
+    return found ? found[1]!.split(",").map((option) => option.trim()) : [];
+  };
+  const pick = (list: string[]): ReferenceLanguage | null => {
+    let language: ReferenceLanguage | null = null;
+    for (const option of list) language = languageOf(option) ?? language;
+    return language;
+  };
+
+  const own = new Map<string, readonly [string, string]>();
+  for (const match of text.matchAll(
+    /\\crefname\s*\{([^}]*)\}\s*\{([^}]*)\}\s*\{([^}]*)\}/g,
+  )) {
+    own.set(match[1]!.trim(), [match[2]!.trim(), match[3]!.trim()]);
+  }
+
+  return {
+    language:
+      pick(options("cleveref")) ??
+      pick(options("babel")) ??
+      pick(options("polyglossia")),
+    own,
+  };
+}
+
+/**
+ * What a reference calls its target, singular and plural, in the document's
+ * words — or null when the document's language is not known, and the
+ * interface's words are the best there is.
+ */
+export function referenceWord(
+  target: Target,
+  names: ReferenceNames,
+): readonly [string, string] | null {
+  // A statement the document declared names itself; its plural is whatever
+  // `\crefname` gave alongside the same singular.
+  if (target.name) {
+    for (const words of names.own.values()) {
+      if (words[0] === target.name) return words;
+    }
+    return [target.name, target.name];
+  }
+  const counter =
+    target.kind === "heading"
+      ? headingCounter(target.heading)
+      : target.kind === "unknown"
+        ? null
+        : target.kind;
+  if (!counter) return null;
+  const own = names.own.get(counter);
+  if (own) return own;
+  return names.language
+    ? (REFERENCE_WORDS[names.language][counter] ?? null)
+    : null;
+}
+
+/** The counter a heading command steps, by `cleveref`'s name for it. */
+function headingCounter(command: string | undefined): string | null {
+  switch (command) {
+    case "appendix":
+      return "appendix";
+    case "part":
+      return "part";
+    case "chapter":
+      return "chapter";
+    case "section":
+    case "subsection":
+    case "subsubsection":
+      return "section";
+    case "paragraph":
+    case "subparagraph":
+      return "paragraph";
+    default:
+      return command ? "section" : null;
+  }
 }
 
 /**
