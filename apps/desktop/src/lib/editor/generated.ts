@@ -31,7 +31,7 @@ import {
   plainText,
 } from "./structure";
 import { formatDate } from "./documentDate";
-import { sectionNumbers } from "./semantics";
+import { appendixAt, sectionNumbers } from "./semantics";
 import { Kind, tokensIn } from "./tokens";
 import { renderingOf } from "./vocabulary";
 
@@ -299,7 +299,7 @@ const CONTENTS_DEPTH = 3;
 /** The contents, from the document's own headings. */
 export function contentsEntries(text: string): Entry[] {
   const found = headings(text);
-  const numbers = sectionNumbers(found);
+  const numbers = sectionNumbers(found, appendixAt(text));
   return found
     .filter((heading) => heading.level <= CONTENTS_DEPTH)
     .map((heading) => ({

@@ -305,9 +305,15 @@ impl SyncTex {
     /// The line itself where it left any record, otherwise the nearest later
     /// line of the same file that did: a heading's line usually records, but
     /// a line holding only a `\label` or a comment does not, and the material
-    /// right after it is where the reader wants to be taken. Of the records
-    /// for that line, the first page's topmost one, because a heading or a
-    /// paragraph is read from its top.
+    /// right after it is where the reader wants to be taken.
+    ///
+    /// Of the records for that line, the topmost one on the *last* page that
+    /// has any. Asked for a heading — which is what this is for — the first
+    /// page is wrong: a `\chapter` clears the page, and the pages shipped while
+    /// its line is read (the end of the previous chapter, a blank verso, their
+    /// running heads) are recorded against that line too. The heading itself
+    /// is on the last of them. Records at the origin are skipped: TeX writes
+    /// them for material it has not placed.
     pub fn find(&self, is_file: impl Fn(&Utf8Path) -> bool, line: u32) -> Option<Spot> {
         let tags: Vec<u32> = self
             .inputs
@@ -331,10 +337,15 @@ impl SyncTex {
 
         let mut pages: Vec<&u32> = self.pages.keys().collect();
         pages.sort_unstable();
-        for page in pages {
+        for page in pages.into_iter().rev() {
             let top = self.pages[page]
                 .iter()
-                .filter(|record| tags.contains(&record.tag) && record.line == best)
+                .filter(|record| {
+                    tags.contains(&record.tag)
+                        && record.line == best
+                        && record.h > 1.0
+                        && record.v > 1.0
+                })
                 .map(|record| (record.h, record.v - record.height))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((h, v)) = top {

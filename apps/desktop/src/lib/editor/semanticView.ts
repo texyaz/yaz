@@ -38,6 +38,8 @@ import {
   REFERENCE_CONJUNCTIONS,
   referenceNames,
   referenceWord,
+  appendixAt,
+  follows,
   sectionNumbers,
   semantics,
   silentCommands,
@@ -263,9 +265,32 @@ class ReferenceWidget extends WidgetType {
           group.items.length > 1 ? this.word(first.target!, true) : group.word;
         node.append(`${word} `);
       }
-      group.items.forEach((item, i) => {
-        node.append(join(i, group.items.length));
-        node.append(this.part(view, item, this.bare(item)));
+      // Three or more in a row are shortened, as cleveref does: "II bis V".
+      const runs: Referred[][] = [];
+      for (const item of group.items) {
+        const run = runs[runs.length - 1];
+        const previous = run?.[run.length - 1];
+        if (
+          run &&
+          previous?.target?.number &&
+          item.target?.number &&
+          follows(previous.target.number, item.target.number)
+        )
+          run.push(item);
+        else runs.push([item]);
+      }
+      const pieces = runs.flatMap((run) =>
+        run.length >= 3 ? [run] : run.map((item) => [item]),
+      );
+      pieces.forEach((piece, i) => {
+        node.append(join(i, pieces.length));
+        const first = piece[0]!;
+        node.append(this.part(view, first, this.bare(first)));
+        if (piece.length > 1) {
+          const last = piece[piece.length - 1]!;
+          node.append(conjunctions.range);
+          node.append(this.part(view, last, this.bare(last)));
+        }
       });
     });
     return node;
@@ -927,7 +952,7 @@ export function semanticMarkup(pass: Pass): Meaning {
     found.captions,
   );
 
-  const numbers = sectionNumbers(structure);
+  const numbers = sectionNumbers(structure, appendixAt(pass.text));
 
   // What the document defines for itself, and the statements it then makes
   // with them. A label inside one names the statement and takes its number,

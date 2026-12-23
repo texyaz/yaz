@@ -187,7 +187,28 @@ describe("references to several targets", () => {
       `${B}part{A}\n${B}label{part:a}\n${B}part{B}\n${B}label{part:b}\n` +
         `${B}part{C}\n${B}label{part:c}\n\nDie ${B}cref{part:a,part:b,part:c} messen.`,
     );
-    expect(visible(view)).toContain("Die Teile I, II und III messen.");
+    expect(visible(view)).toContain("Die Teile I bis III messen.");
+  });
+
+  it("does not shorten two, or numbers that do not follow", () => {
+    const view = mount(
+      german,
+      chapters + `${B}cref{ch:a,ch:b} und ${B}cref{ch:a,sec:c}.`,
+    );
+    expect(visible(view)).toContain(
+      "Kapitel 1 und 2 und Kapitel 1 und Abschnitt 2.1.",
+    );
+  });
+
+  it("calls a chapter after the appendix an appendix, by its letter", () => {
+    const view = mount(
+      german,
+      chapters +
+        `${B}appendix\n${B}chapter{Korpus}\n${B}label{app:corpus}\n` +
+        `${B}section{Liste}\n${B}label{app:list}\n\n` +
+        `Siehe ${B}cref{app:corpus} und ${B}cref{app:list}.`,
+    );
+    expect(visible(view)).toContain("Siehe Anhang A und Abschnitt A.1.");
   });
 
   it("marks only the key that names nothing", () => {
