@@ -100,6 +100,22 @@ pub fn select_uri(location: &Location) -> Option<String> {
     })
 }
 
+/// The page of an item on zotero.org, or `None` for a malformed key or for the
+/// personal library, whose address needs the person's user name.
+///
+/// zotero.org redirects this short form to the group's full address.
+pub fn web_uri(library: LibraryRef, key: &str) -> Option<String> {
+    if !is_item_key(key) {
+        return None;
+    }
+    match library {
+        LibraryRef::User => None,
+        LibraryRef::Group(group) => Some(format!(
+            "https://www.zotero.org/groups/{group}/items/{key}/library"
+        )),
+    }
+}
+
 /// The `zotero://open-pdf` link that opens the PDF at an annotation, or
 /// `None` if either key is malformed.
 pub fn open_pdf_uri(location: &AnnotationLocation) -> Option<String> {
@@ -478,5 +494,15 @@ mod tests {
             assert!(!is_item_key(bad), "{bad:?} accepted");
             assert_eq!(select_uri(&at(bad, LibraryRef::User)), None);
         }
+    }
+
+    #[test]
+    fn a_group_item_has_a_page_on_zotero_org() {
+        assert_eq!(
+            web_uri(LibraryRef::Group(42), "ABCD2345").as_deref(),
+            Some("https://www.zotero.org/groups/42/items/ABCD2345/library"),
+        );
+        assert_eq!(web_uri(LibraryRef::User, "ABCD2345"), None);
+        assert_eq!(web_uri(LibraryRef::Group(42), "../x"), None);
     }
 }

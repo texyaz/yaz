@@ -68,14 +68,10 @@
     appliedFormatting,
     clearFormatting,
     setColour,
-    setFamily,
-    setSize,
     toggleInline,
   } from "./editor/formatting";
   import type {
     AppliedFormatting,
-    FontFamily,
-    FontSize,
     InlineFormat,
     TextColour,
   } from "./editor/formatting";
@@ -87,12 +83,15 @@
     pagination,
   } from "./editor/pagination";
   import { editorKeymap } from "./keys/editorKeys";
+  import { checkMarks, setCheckMarks, type CheckMark } from "./editor/checkMarks";
   import {
     applyReview,
     review,
     reviewItemsOf,
     reviewReply,
   } from "./editor/review";
+  import { railFits, reviewRail, setDraft } from "./editor/reviewRail";
+  import type { Draft } from "./editor/reviewRail";
   import type {
     ReviewConfig,
     ReviewEdit,
@@ -106,6 +105,8 @@
     doc: string;
     /** Which file this buffer belongs to; used to decide replace-vs-update. */
     docId: string;
+    /** Places a paper check found, underlined in the text. */
+    checks?: readonly CheckMark[] | undefined;
     /**
      * The buffer changed.
      *
@@ -121,6 +122,8 @@
      * formatting bar while it is set.
      */
     onShowInPdf?: ((from: number, to: number) => void) | undefined;
+    /** Comment on a stretch, for the people working on the paper. */
+    onComment?: ((from: number, to: number) => void) | undefined;
     /** Write a note for the agent about a stretch (ADR-0042). */
     onNoteForAgent?: ((from: number, to: number) => void) | undefined;
     vimMode: boolean;
@@ -402,9 +405,11 @@
   let {
     doc,
     docId,
+    checks,
     onChange,
     onSave,
     onShowInPdf,
+    onComment,
     onNoteForAgent,
     vimMode,
     rich,
@@ -492,8 +497,10 @@
 
     const pane = instance.dom.getBoundingClientRect();
     const selection = {
-      left: Math.min(start.left, end.left) - pane.left,
-      right: Math.max(start.right, end.right) - pane.left,
+      // Across, the window's own coordinates: the bar may reach over the
+      // pane beside the text (the PDF) rather than be cut off at the edge.
+      left: Math.min(start.left, end.left),
+      right: Math.max(start.right, end.right),
       top: Math.min(start.top, end.top) - pane.top,
       bottom: Math.max(start.bottom, end.bottom) - pane.top,
     };
@@ -514,12 +521,18 @@
 
     const placed = placeBar(
       selection,
-      { width: pane.width, height: pane.height },
+      { width: window.innerWidth, height: pane.height },
       size,
     );
     barLeft = placed.left;
-    barTop = placed.top;
+    barTop = placed.top + pane.top;
     barShown = true;
+    // Placed by a guess the first time: once more, now that it has a size.
+    if (!(box && box.width > 0)) {
+      requestAnimationFrame(() => {
+        if (barShown && view === instance) updateFormatBar(instance);
+      });
+    }
   }
 
   /**
@@ -548,6 +561,24 @@
   /** The review marks in the buffer, for the review tab. */
   export function reviewItemsNow(): ReviewItem[] {
     return view ? reviewItemsOf(view.state) : [];
+  }
+
+  /** The review margin beside the text. */
+  let railHost = $state<HTMLDivElement | null>(null);
+
+  /**
+   * Write a note in the margin, at the passage it is about. False when there
+   * is no margin to write it in (not LaTeX, or too narrow); the caller asks
+   * another way then.
+   */
+  export function composeNote(draft: Draft): boolean {
+    if (!view || !railHost || !latex || !comments || !railFits(view, railHost)) return false;
+    view.dispatch({
+      effects: setDraft.of(draft),
+      selection: { anchor: draft.from, head: draft.to },
+      scrollIntoView: true,
+    });
+    return true;
   }
 
   /** Apply review edits (accept, reject, comment) as one step of undo. */
@@ -870,6 +901,7 @@
       boundFileField,
       collabCompartment.of(untrack(() => collab) ?? []),
       readOnlyCompartment.of(readOnlyExtension(untrack(() => readOnly))),
+      checkMarks(),
       // Rich text is decorations over this same buffer, never a second
       // document (ADR-0004).
       richText(),
@@ -1094,6 +1126,13 @@
     });
   });
 
+  // After the document, so the offsets are into the text they were found in.
+  $effect(() => {
+    const marks = checks ?? [];
+    void docId;
+    view?.dispatch({ effects: setCheckMarks.of(marks) });
+  });
+
   $effect(() => {
     // An effect rather than a reconfigure: switching view must not rebuild the
     // editor, or the caret and the undo history go with it.
@@ -1116,10 +1155,17 @@
   $effect(() => {
     const config = { ...reviewing };
     const reply = onReply;
+    // The margin of review comments goes with "Comments" in the View menu:
+    // off, the text is read without what was said about it.
+    const rail = comments ? railHost : null;
     view?.dispatch({
       effects: reviewCompartment.reconfigure(
         latex
-          ? [review(config), ...(reply ? [reviewReply.of(reply)] : [])]
+          ? [
+              review(config),
+              ...(reply ? [reviewReply.of(reply)] : []),
+              ...(rail ? [reviewRail(rail)] : []),
+            ]
           : [],
       ),
     });
@@ -1294,6 +1340,7 @@
   that "100%" means the sheet is drawn at its real proportions and a change of
   zoom is one number rather than a recalculation of everything on it.
 -->
+<div class="frame">
 <div
   class="editor"
   class:paged
@@ -1305,6 +1352,8 @@
   style:--yaz-zoom={zoom / 100}
   bind:this={host}
 ></div>
+<!-- The review margin (lib/editor/reviewRail): cards level with their lines. -->
+<div class="rail" bind:this={railHost}></div>
 
 <!--
   Drawn over the document rather than into it: the buffer holds the source and
@@ -1323,10 +1372,6 @@
       if (formatInCell(command)) return;
       applyFormat((text, from, to) => toggleInline(text, from, to, command));
     }}
-    onfamily={(family: FontFamily | null) =>
-      applyFormat((text, from, to) => setFamily(text, from, to, family))}
-    onsize={(size: FontSize | null) =>
-      applyFormat((text, from, to) => setSize(text, from, to, size))}
     oncolour={(colour: TextColour | null) =>
       applyFormat((text, from, to) => setColour(text, from, to, colour))}
     onclear={() => applyFormat(clearFormatting)}
@@ -1334,6 +1379,12 @@
       ? () => {
           const range = view?.state.selection.main;
           if (range) onShowInPdf(range.from, range.to);
+        }
+      : undefined}
+    oncomment={onComment
+      ? () => {
+          const range = view?.state.selection.main;
+          if (range) onComment(range.from, range.to);
         }
       : undefined}
     onagent={onNoteForAgent
@@ -1344,11 +1395,102 @@
       : undefined}
   />
 {/if}
+</div>
 
 <style>
-  .editor {
+  .frame {
+    display: flex;
     block-size: 100%;
     inline-size: 100%;
+    position: relative;
+  }
+
+  .rail {
+    flex: 0 0 auto;
+    inline-size: 0;
+    position: relative;
+    overflow: hidden;
+    background: var(--yaz-bg-secondary);
+  }
+
+  .rail:global(.on) {
+    inline-size: 17rem;
+    border-inline-start: 1px solid var(--yaz-border);
+  }
+
+  .rail :global(.rail-inner) {
+    position: absolute;
+    inset: 0;
+  }
+
+  .rail :global(.cm-yaz-review-card) {
+    position: absolute;
+    inset-inline: var(--yaz-space-2);
+    padding: var(--yaz-space-2) var(--yaz-space-3);
+    border: 1px solid var(--yaz-border);
+    border-radius: 6px;
+    background: var(--yaz-bg-primary);
+    color: var(--yaz-text-primary);
+    font-family: var(--yaz-font-ui);
+    font-size: var(--yaz-font-size-sm);
+    cursor: pointer;
+    transition: transform 0.12s ease-out;
+  }
+
+  .rail :global(.cm-yaz-review-card.active),
+  .rail :global(.cm-yaz-review-card.draft) {
+    border-color: var(--yaz-accent);
+    box-shadow: 0 0 0 1px var(--yaz-accent);
+    z-index: 1;
+  }
+
+  .rail :global(.cm-yaz-review-head) {
+    font-weight: 600;
+    margin-block-end: 0.25em;
+  }
+
+  .rail :global(.cm-yaz-review-line) {
+    white-space: pre-wrap;
+    margin-block-end: 0.2em;
+  }
+
+  .rail :global(.cm-yaz-review-actions) {
+    display: flex;
+    gap: 0.4em;
+    margin-block-start: 0.35em;
+  }
+
+  .rail :global(.cm-yaz-review-actions button) {
+    font: inherit;
+    padding-inline: 0.6em;
+    cursor: pointer;
+  }
+
+  .rail :global(textarea) {
+    box-sizing: border-box;
+    inline-size: 100%;
+    resize: vertical;
+    font: inherit;
+    padding: var(--yaz-space-1) var(--yaz-space-2);
+    background: var(--yaz-bg-secondary);
+    color: var(--yaz-text-primary);
+    border: 1px solid var(--yaz-border);
+    border-radius: 4px;
+  }
+
+  /* With the margin showing, the card at the caret would say it twice. */
+  .frame:has(.rail:global(.on)) :global(.cm-tooltip.cm-yaz-review-card) {
+    display: none;
+  }
+
+  .editor :global(.cm-yaz-draft-range) {
+    background: color-mix(in srgb, var(--yaz-accent) 25%, transparent);
+  }
+
+  .editor {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    block-size: 100%;
     overflow: hidden;
     /* The formatting bar is placed in this box's coordinates. */
     position: relative;

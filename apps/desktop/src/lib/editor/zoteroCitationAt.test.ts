@@ -74,6 +74,7 @@ describe("annotationMarkAt", () => {
       kind: "ai",
       keys: ["Z5QQBSIE"],
       keyAtCursor: null,
+      cited: ["k"],
     });
     expect(markAt("\\proofed[AAAA1111]{Text \\cite{k|ey}.}")?.kind).toBe(
       "proofed",
@@ -85,7 +86,15 @@ describe("annotationMarkAt", () => {
       kind: "ai",
       keys: ["AAAA1111", "BBBB2222"],
       keyAtCursor: "BBBB2222",
+      cited: [],
     });
+  });
+
+  it("names the works a marked sentence cites, each once and in order", () => {
+    expect(
+      markAt("\\ai[]{Sites | grow \\citep{b, a} and \\citet[p.~3]{a,c}.}")?.cited,
+    ).toEqual(["b", "a", "c"]);
+    expect(markAt("\\ai[]{No source | here.}")?.cited).toEqual([]);
   });
 
   it("matches braces, and escaped braces are not braces", () => {

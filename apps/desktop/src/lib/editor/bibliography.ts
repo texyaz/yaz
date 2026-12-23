@@ -226,7 +226,10 @@ export function readBib(text: string): Map<string, BibEntry> {
       .filter(Boolean)
       .join(" — ");
 
-    entries.set(key, { key, label, detail: detail || key });
+    const linked = Object.values(read).some((value) =>
+      /zotero:\/\/select\/(?:library|groups\/\d+)\/items\/[A-Z0-9]{8}/.test(value),
+    );
+    entries.set(key, { key, label, detail: detail || key, ...(linked ? { linked } : {}) });
   }
 
   return entries;

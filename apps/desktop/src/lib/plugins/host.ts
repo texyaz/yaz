@@ -113,6 +113,11 @@ export interface HostContext {
    * Empty when nothing is open.
    */
   saveDocument(): Promise<string[]>;
+  /**
+   * Whom a version is recorded in the name of: the person signed in at a
+   * server. `null` on a desk, where git's own identity is the author's.
+   */
+  versionAuthor?(): { name: string; email: string } | null;
   /** Open a project-relative file in the editor (or go to it, joined). */
   openFile(path: string): Promise<void>;
   /** The project-relative file in the editor, or null. */
@@ -756,6 +761,7 @@ export class PluginRuntime {
             open.root,
             message,
             paths,
+            context.versionAuthor?.() ?? null,
           );
           return made
             ? { id: made.id, shortId: made.shortId, summary: made.summary }
@@ -771,6 +777,7 @@ export class PluginRuntime {
             open.root,
             message,
             files,
+            context.versionAuthor?.() ?? null,
           );
           return made
             ? { id: made.id, shortId: made.shortId, summary: made.summary }

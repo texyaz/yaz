@@ -60,6 +60,13 @@ const COMMANDS: readonly ReviewKind[] = [
   "comment",
 ];
 
+/**
+ * A paper's own comment macro, `\kommentar[date]{Name}{text}` of the paper folder
+ * standard: read as a comment by that person. It is only read, never written:
+ * a comment made here is the `changes` package's.
+ */
+const NAMED_COMMENT = "kommentar";
+
 /** One mark in the source. Offsets are into the text it was read from. */
 export interface ReviewItem {
   kind: ReviewKind;
@@ -77,6 +84,8 @@ export interface ReviewItem {
   author: string | null;
   /** A `\highlight`'s `comment=`, or a `\comment`'s text; unescaped for display. */
   note: string | null;
+  /** When it was written, as the source says it; only a paper's own comment macro carries one. */
+  date?: string;
 }
 
 /** A comment and the replies written directly after it. */
@@ -189,7 +198,28 @@ export function keyValues(option: string): Map<string, string> {
 /** Every review mark in a text, in document order. */
 export function reviewItems(text: string): ReviewItem[] {
   const items: ReviewItem[] = [];
-  for (const command of braceCommands(text, COMMANDS)) {
+  for (const command of braceCommands(text, [...COMMANDS, NAMED_COMMENT])) {
+    if (command.command === NAMED_COMMENT) {
+      // The name is the first argument, the comment the second.
+      if (text[command.to] !== "{") continue;
+      const end = matchBrace(text, command.to);
+      if (end === null) continue;
+      items.push({
+        kind: "comment",
+        from: command.from,
+        to: end,
+        argFrom: command.to + 1,
+        argTo: end - 1,
+        oldFrom: null,
+        oldTo: null,
+        author: text.slice(command.argFrom, command.argTo).trim() || null,
+        note: unescapeNote(text.slice(command.to + 1, end - 1)),
+        ...(command.optFrom !== null && command.optTo !== null
+          ? { date: text.slice(command.optFrom, command.optTo).trim() }
+          : {}),
+      });
+      continue;
+    }
     const kind = command.command as ReviewKind;
     const options =
       command.optFrom !== null && command.optTo !== null
@@ -256,6 +286,57 @@ export function threads(text: string, items: ReviewItem[]): ReviewThread[] {
     found.push(open);
   }
   return found;
+}
+
+/**
+ * The commented mark nearest to a place in the source, counted in lines and
+ * no further away than `reach`: a comment thread's first mark, or a
+ * suggestion that carries a `comment=`.
+ *
+ * This is how a mark in the PDF's margin is traced back: SyncTeX knows the
+ * line of the text beside the mark, not of the mark itself.
+ */
+export function commentNear(
+  text: string,
+  items: ReviewItem[],
+  offset: number,
+  reach: number,
+): ReviewItem | null {
+  const roots = new Map<ReviewItem, ReviewItem>();
+  for (const thread of threads(text, items)) {
+    roots.set(thread.root, thread.root);
+    for (const reply of thread.replies) roots.set(reply, thread.root);
+  }
+  const lines = (a: number, b: number) => {
+    let count = 0;
+    for (let i = Math.min(a, b); i < Math.max(a, b); i++)
+      if (text.charCodeAt(i) === 10) count++;
+    return count;
+  };
+  // A comment is written after the words it is about, so the nearest one at
+  // or after the place is the one meant; one before it only when none follows.
+  let after: ReviewItem | null = null;
+  let before: ReviewItem | null = null;
+  let leastAfter = reach + 1;
+  let leastBefore = reach + 1;
+  for (const item of items) {
+    if (item.note === null) continue;
+    if (item.to >= offset) {
+      const away = item.from <= offset ? 0 : lines(offset, item.from);
+      if (away < leastAfter) {
+        after = item;
+        leastAfter = away;
+      }
+    } else {
+      const away = lines(item.to, offset);
+      if (away <= leastBefore) {
+        before = item;
+        leastBefore = away;
+      }
+    }
+  }
+  const best = after ?? before;
+  return best ? (roots.get(best) ?? best) : null;
 }
 
 /** Whether an item is a suggestion (as opposed to a comment). */
@@ -328,10 +409,16 @@ export function commentEdit(
       insert: `\\comment${option(author)}{${escapeNote(note)}}`,
     };
   }
+  // A selection that takes in the line break after it (a triple click) would
+  // put the closing brace at the start of the next line.
+  const words = text.slice(from, to);
+  const end = from + words.trimEnd().length;
+  const start = from + (words.length - words.trimStart().length);
+  if (end <= start) return commentEdit(text, from, from, note, author);
   return {
-    from,
-    to,
-    insert: `\\highlight${option(author, note)}{${text.slice(from, to)}}`,
+    from: start,
+    to: end,
+    insert: `\\highlight${option(author, note)}{${text.slice(start, end)}}`,
   };
 }
 
@@ -961,7 +1048,8 @@ export function applyReview(view: EditorView, edits: ReviewEdit[]): void {
   });
 }
 
-function card(view: EditorView, item: ReviewItem): HTMLElement {
+/** The card for a mark: who, what, the thread, and its buttons. Shown at the caret and in the margin. */
+export function card(view: EditorView, item: ReviewItem): HTMLElement {
   const state = view.state;
   const text = state.doc.toString();
   const names = authorsIn(text);

@@ -30,6 +30,10 @@
         "descriptionKey": "ai-tool-list-ai-marks"
       },
       {
+        "name": "list_finalised",
+        "descriptionKey": "ai-tool-list-finalised"
+      },
+      {
         "name": "writing_style",
         "descriptionKey": "ai-tool-writing-style"
       },

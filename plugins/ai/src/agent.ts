@@ -63,6 +63,28 @@ export function agentTools(writing: Writing): AgentTool[] {
   const { app } = writing;
   return [
     {
+      name: "list_finalised",
+      descriptionKey: "ai-tool-list-finalised",
+      async run() {
+        const byFile = new Map<string, unknown[]>();
+        for (const entry of await writing.finalised()) {
+          const key = `${entry.file ?? ""}@${entry.at}`;
+          const list = byFile.get(key) ?? [];
+          list.push({
+            aiWrote: entry.ai,
+            finalText: entry.final,
+            changedByAuthor: entry.changed,
+            highlightKeys: entry.keys,
+          });
+          byFile.set(key, list);
+        }
+        return [...byFile].map(([key, sentences]) => {
+          const [file, at] = key.split("@");
+          return { file, finalisedAt: at, sentences };
+        });
+      },
+    },
+    {
       name: "insert_ai_text",
       descriptionKey: "ai-tool-insert-ai-text",
       schema: {

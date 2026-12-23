@@ -44,6 +44,26 @@ interface Row {
   support: Support | null;
 }
 
+/** How many words of a sentence name it in the list. */
+const OPENING_WORDS = 7;
+
+/**
+ * The first words of a sentence, as a name for its row.
+ *
+ * Not the sentence: the tab once repeated every one in full, which made it a
+ * second, worse copy of the paper beside the paper. Citations and commands are
+ * dropped, since a row that starts `\citep{…}` names nothing.
+ */
+function opening(body: string): string {
+  const words = normalise(body)
+    .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])*(?:\{[^{}]*\})?/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  return words.length > OPENING_WORDS
+    ? `${words.slice(0, OPENING_WORDS).join(" ")} …`
+    : words.join(" ");
+}
+
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -64,7 +84,11 @@ export function mountWritingView(
     app.i18n.t(key, params);
 
   let filter: Filter = "todo";
-  let scope: Scope = "paper";
+  // The open file first: that is what the author is checking, and a count
+  // over the whole paper says little about how far this file is.
+  let scope: Scope = "file";
+  /** A file whose "remove the marks" was clicked once, waiting for the second. */
+  let confirming: string | null = null;
   let query = "";
   /** The selected mark, by identity of file and start offset when last read. */
   let selected: string | null = null;
@@ -154,6 +178,8 @@ export function mountWritingView(
         (option) => `ai-scope-${option}`,
         (value) => {
           scope = value;
+          void writing.updateSettings({ scope: value });
+          drawSummary();
           drawList();
         },
       ),
@@ -168,23 +194,78 @@ export function mountWritingView(
         },
       ),
       search,
-      button("ai-action-previous", async () => {
-        const mark = await writing.step(-1);
-        if (mark) selected = null;
-        void refresh();
-      }),
-      button("ai-action-next", async () => {
-        const mark = await writing.step(1);
-        if (mark) selected = null;
-        void refresh();
-      }),
+      button("ai-action-previous", () => step(-1)),
+      button("ai-action-next", () => step(1)),
     );
   }
 
-  function shown(row: Row): boolean {
-    if (scope === "file") {
-      if (!row.mark.inEditor) return false;
+  /** Whether a row is in the chosen scope, whatever the filter says. */
+  function inScope(row: Row): boolean {
+    if (scope === "paper") return true;
+    if (!row.mark.inEditor) return false;
+    // Joined, the editor holds every file at once, and "this file" is the
+    // one the cursor is in.
+    return here === undefined || row.mark.file === here;
+  }
+
+  /**
+   * The file the cursor is in while the document is edited joined;
+   * `undefined` when the editor holds one file and that is the answer.
+   *
+   * Worked out from the marks, which know their files: the one the cursor is
+   * in or last passed. Good to the nearest AI sentence, which is all a list
+   * of AI sentences needs.
+   */
+  let here: string | null | undefined;
+  function findHere(): void {
+    if (!(app.workspace.isJoined?.() ?? false)) {
+      here = undefined;
+      return;
     }
+    const cursor = app.editor?.getSelection().from ?? 0;
+    const inEditor = rows.filter((row) => row.mark.inEditor);
+    const passed = inEditor.filter((row) => row.mark.from <= cursor).pop();
+    here = (passed ?? inEditor[0])?.mark.file ?? undefined;
+  }
+
+  /**
+   * Go to the next (or previous) sentence in the list as it is shown: the
+   * scope, the filter and the search all count, and so do other files.
+   *
+   * From the selected row; with none selected, from the cursor. Round and
+   * round, saying so when it wraps: a button that silently did nothing at the
+   * end of the list read as a button that was broken.
+   */
+  async function step(direction: 1 | -1): Promise<void> {
+    const visible = rows.filter(shown);
+    if (visible.length === 0) {
+      app.notices.show(rows.some(inScope) ? "ai-notice-none-shown" : "ai-notice-none-here");
+      return;
+    }
+    let at = visible.findIndex((row) => idOf(row.mark) === selected);
+    if (at < 0) {
+      const cursor = app.editor?.getSelection().from ?? 0;
+      const ahead = visible.findIndex(
+        (row) => row.mark.inEditor && row.mark.bodyFrom > cursor,
+      );
+      // So that one step forward lands on the first sentence after the cursor.
+      at = direction === 1 ? (ahead < 0 ? visible.length : ahead) - 1 : ahead < 0 ? visible.length : ahead;
+    }
+    let next = at + direction;
+    if (next >= visible.length || next < 0) {
+      next = next < 0 ? visible.length - 1 : 0;
+      if (visible.length > 1) app.notices.show("ai-notice-wrapped");
+    }
+    const row = visible[next]!;
+    selected = idOf(row.mark);
+    const placed = await writing.goTo(row.mark);
+    if (!placed) app.notices.show("ai-notice-mark-moved");
+    await refresh();
+    body.querySelector('[aria-expanded="true"]')?.scrollIntoView({ block: "nearest" });
+  }
+
+  function shown(row: Row): boolean {
+    if (!inScope(row)) return false;
     switch (filter) {
       case "todo":
         if (row.status === "proofed") return false;
@@ -224,8 +305,11 @@ export function mountWritingView(
   }
 
   function drawSummary(): void {
-    const count = (test: (row: Row) => boolean) => rows.filter(test).length;
-    const total = rows.length;
+    // Counted over what was chosen: "7 of 12" is this file's while this file
+    // is listed, and the paper's while the paper is.
+    const scoped = rows.filter(inScope);
+    const count = (test: (row: Row) => boolean) => scoped.filter(test).length;
+    const total = scoped.length;
     const proofed = count((row) => row.status === "proofed");
     const fresh = el("div", "yaz-ai-summary-inner");
     const bar = el("div", "yaz-ai-bar");
@@ -268,6 +352,51 @@ export function mountWritingView(
       "missing",
     );
     fresh.append(chips);
+
+    // A file with nothing left to check can lose its marks (ADR-0043).
+    const files = new Map<string, Row[]>();
+    for (const row of scoped) {
+      const key = row.mark.file ?? "";
+      files.set(key, [...(files.get(key) ?? []), row]);
+    }
+    for (const [file, list] of files) {
+      if (list.some((row) => row.status !== "proofed")) continue;
+      const done = el("div", "yaz-ai-done");
+      done.append(
+        el(
+          "span",
+          "yaz-ai-note",
+          t(confirming === file ? "ai-finalise-confirm" : "ai-finalise-ready", {
+            file: file || t("ai-file-unknown"),
+            count: list.length,
+          }),
+        ),
+      );
+      if (confirming === file) {
+        done.append(
+          button(
+            "ai-finalise-yes",
+            async () => {
+              confirming = null;
+              await writing.finalise(file || null);
+            },
+            "yaz-ai-button yaz-ai-primary",
+          ),
+          button("ai-finalise-no", () => {
+            confirming = null;
+            drawSummary();
+          }),
+        );
+      } else {
+        done.append(
+          button("ai-finalise", () => {
+            confirming = file;
+            drawSummary();
+          }),
+        );
+      }
+      fresh.append(done);
+    }
     summary.replaceChildren(fresh);
   }
 
@@ -288,11 +417,14 @@ export function mountWritingView(
   async function renderDetail(row: Row, into: HTMLElement): Promise<void> {
     const { mark, status } = row;
     const detail = el("div", "yaz-ai-detail");
-    detail.append(el("p", "yaz-ai-sentence", normalise(mark.body)));
+    // The sentence itself is not repeated here: it is selected in the source,
+    // which is where it is read and where it is changed.
     const original = await writing.original(mark);
     if (status === "edited" && original) {
-      detail.append(el("p", "yaz-ai-label", t("ai-detail-your-edit")));
-      detail.append(renderDiff(original, mark.body));
+      const changes = el("details", "yaz-ai-changes");
+      changes.append(el("summary", "yaz-ai-label", t("ai-detail-your-edit")));
+      changes.append(renderDiff(original, mark.body));
+      detail.append(changes);
     }
     if (mark.keys.length === 0) {
       detail.append(el("p", "yaz-ai-note", t("ai-detail-no-highlight")));
@@ -354,7 +486,22 @@ export function mountWritingView(
     }
     const visible = rows.filter(shown);
     if (rows.length === 0) fresh.append(el("p", "yaz-ai-empty", t("ai-empty")));
-    else if (visible.length === 0) fresh.append(el("p", "yaz-ai-empty", t("ai-all-done")));
+    else if (!rows.some(inScope)) {
+      // The open file has none, the paper does: say so and offer the way.
+      const none = el("p", "yaz-ai-empty", t("ai-none-in-file"));
+      none.append(
+        " ",
+        button("ai-scope-paper", () => {
+          scope = "paper";
+          const choose = head.querySelectorAll("select")[0];
+          if (choose) choose.value = "paper";
+          void writing.updateSettings({ scope });
+          drawSummary();
+          drawList();
+        }),
+      );
+      fresh.append(none);
+    } else if (visible.length === 0) fresh.append(el("p", "yaz-ai-empty", t("ai-all-done")));
 
     let lastFile: string | null | undefined;
     let lastSection: string | null | undefined;
@@ -367,7 +514,7 @@ export function mountWritingView(
         lastSection = undefined;
         const left = visible.filter((r) => r.mark.file === mark.file && r.status !== "proofed").length;
         const heading = el("h3", "yaz-ai-file", mark.file ?? t("ai-file-unknown"));
-        heading.append(" ", el("span", "yaz-ai-file-count", t("ai-file-open", { count: left })));
+        heading.append(" ", el("span", "yaz-ai-file-count", left ? t("ai-file-open", { count: left }) : t("ai-file-done")));
         fresh.append(heading);
       }
       if (mark.section !== lastSection) {
@@ -389,14 +536,16 @@ export function mountWritingView(
       }
       meta.append(el("span", `yaz-ai-status yaz-ai-status-${status}`, t(`ai-status-${status}`)));
       const text = el("span", "yaz-ai-text");
-      text.append(el("span", "yaz-ai-excerpt", normalise(mark.body)));
+      text.append(el("span", "yaz-ai-excerpt", opening(mark.body)));
       if (mark.cites.length) text.append(el("span", "yaz-ai-cites", mark.cites.join(", ")));
       line.append(el("span", "yaz-ai-line", t("ai-line", { line: mark.line })), text, meta);
       const id = idOf(mark);
       line.setAttribute("aria-expanded", String(selected === id));
       line.addEventListener("click", () => {
         selected = selected === id ? null : id;
-        if (mark.inEditor) writing.reveal(mark);
+        // Selected in the source, in whichever file it is: the tab says what
+        // to do with a sentence, the editor shows which one.
+        if (selected) void writing.goTo(mark).then(() => void refresh());
         drawList();
       });
       item.append(line);
@@ -494,6 +643,7 @@ export function mountWritingView(
     );
     if (destroyed || mine !== generation) return;
     rows = next;
+    findHere();
     drawSummary();
     drawList();
   }
@@ -506,7 +656,24 @@ export function mountWritingView(
     }, SETTLE_MS);
   }
 
+  // The cursor moves between files without the text changing, and nothing
+  // tells a view so. Coming to the tab is when the answer is needed.
+  root.addEventListener("pointerenter", () => {
+    const before = here;
+    findHere();
+    if (here === before) return;
+    drawSummary();
+    drawList();
+  });
   buildHead();
+  void writing.settings().then((settings) => {
+    if (settings.scope === scope) return;
+    scope = settings.scope;
+    const choose = head.querySelectorAll("select")[0];
+    if (choose) choose.value = scope;
+    drawSummary();
+    drawList();
+  });
   const unsubscribe = writing.onChange(() => {
     void refresh();
     void drawGuide();

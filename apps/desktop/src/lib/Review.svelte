@@ -36,6 +36,8 @@
     /** Which half is showing. */
     section?: "colleagues" | "agent";
     onsection?: (section: "colleagues" | "agent") => void;
+    /** The row to point at, by where its mark starts: a click in the PDF led here. */
+    focus?: number | null;
   }
 
   let {
@@ -55,7 +57,19 @@
     agent,
     section = "colleagues",
     onsection,
+    focus = null,
   }: Props = $props();
+
+  let list = $state<HTMLUListElement | null>(null);
+
+  $effect(() => {
+    if (focus === null || !list) return;
+    // A row hidden by the filter is shown again: it was asked for.
+    if (!shown.some((row) => row.item.from === focus)) filter = "all";
+    queueMicrotask(() =>
+      list?.querySelector(".focus")?.scrollIntoView({ block: "nearest" }),
+    );
+  });
 
   let filter = $state<"all" | "changes" | "comments">("all");
 
@@ -144,13 +158,17 @@
       {/if}
     </div>
 
-    <ul>
+    <ul bind:this={list}>
       {#each shown as row (row.item.from + row.item.kind)}
-        <li style="--colour: {colour(row.item.author)}">
+        <li
+          style="--colour: {colour(row.item.author)}"
+          class:focus={row.item.from === focus}
+        >
           <button type="button" class="body" onclick={() => ongo(row.item)}>
             <span class="meta">
               <span class="who">{who(row.item.author)}</span>
               <span class="kind">{t(`review-kind-${row.item.kind}`)}</span>
+              {#if row.item.date}<span class="kind">{row.item.date}</span>{/if}
             </span>
             {#if row.item.kind === "replaced"}
               <span class="old">{short(row.old ?? "")}</span>
@@ -261,6 +279,10 @@
     border-block-end: 1px solid var(--yaz-border);
     border-inline-start: 3px solid var(--colour);
     padding: var(--yaz-space-2) var(--yaz-space-3);
+  }
+
+  li.focus {
+    background: var(--yaz-bg-hover);
   }
 
   .body {

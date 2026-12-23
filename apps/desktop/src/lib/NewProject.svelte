@@ -60,7 +60,7 @@
   interface Props {
     /** Ask the OS for a folder. The shell owns the dialog. */
     onbrowse: () => Promise<string | null>;
-    oncreate: (parent: string, name: string, kind: DocumentKind) => void;
+    oncreate: (parent: string, name: string, kind: DocumentKind, numbered: boolean) => void;
     oncancel: () => void;
     /** What went wrong last time, if the creation was refused. */
     failure?: string | null | undefined;
@@ -72,6 +72,15 @@
   let parent = $state("");
   let name = $state("");
   let kind = $state<DocumentKind>("article");
+  /**
+   * Whether the project gets the numbered folders (00_meta … 90_submission).
+   *
+   * On by default: the point is that every paper looks the same, and a default
+   * somebody has to remember to switch on is one they forget on the paper that
+   * matters. Slides ignore it — a talk has nothing to sort into them.
+   */
+  let numbered = $state(true);
+  const layered = $derived(numbered && kind !== "beamer");
 
   let nameField = $state<HTMLInputElement | null>(null);
 
@@ -170,7 +179,17 @@
         {/each}
       </div>
 
-      <p class="destination">{t("new-project-makes")}</p>
+      {#if kind !== "beamer"}
+        <label class="layout">
+          <input type="checkbox" bind:checked={numbered} />
+          <span class="kind-text">
+            <span class="kind-name">{t("new-project-numbered")}</span>
+            <span class="kind-detail">{t("new-project-numbered-detail")}</span>
+          </span>
+        </label>
+      {/if}
+
+      <p class="destination">{t(layered ? "new-project-makes-numbered" : "new-project-makes")}</p>
     {/if}
 
     {#if failure}
@@ -189,7 +208,7 @@
         <button
           type="button"
           class="go"
-          onclick={() => oncreate(parent, name.trim(), kind)}
+          onclick={() => oncreate(parent, name.trim(), kind, layered)}
         >
           {t("new-project-create")}
         </button>
@@ -335,6 +354,20 @@
     margin-block-start: 2px;
     font-size: var(--yaz-font-size-sm);
     color: var(--yaz-text-muted);
+  }
+
+  .layout {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--yaz-space-2);
+    margin-block-start: var(--yaz-space-3);
+    cursor: pointer;
+  }
+
+  .layout input {
+    inline-size: auto;
+    margin-block-start: 3px;
+    accent-color: var(--yaz-accent);
   }
 
   .destination {

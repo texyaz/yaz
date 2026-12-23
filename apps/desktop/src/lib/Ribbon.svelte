@@ -162,6 +162,37 @@
   }: Props = $props();
 
   let active = $state<string | null>(null);
+
+  /**
+   * Whether the tab's commands go on past the edge.
+   *
+   * A ribbon narrower than its commands scrolls sideways, and nothing said
+   * so: the last group was cut mid-word and looked like the end. An arrow at
+   * the edge says there is more and brings it in.
+   */
+  let body = $state<HTMLElement | null>(null);
+  let more = $state(false);
+
+  function measure() {
+    more =
+      orientation !== "vertical" &&
+      body !== null &&
+      body.scrollWidth - body.clientWidth - Math.abs(body.scrollLeft) > 4;
+  }
+
+  $effect(() => {
+    // Again when the tab changes, and when the window does.
+    void active;
+    void current;
+    if (!body) {
+      more = false;
+      return;
+    }
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(body);
+    return () => watch.disconnect();
+  });
   const current = $derived(tabs.find((tab) => tab.id === active) ?? tabs[0]);
   /** Which dropdown is open, by label. */
   let open = $state<string | null>(null);
@@ -311,7 +342,7 @@
   </div>
 
   {#if expanded && current}
-    <div class="body">
+    <div class="body" bind:this={body} onscroll={measure}>
       {#each current.groups as group (group.titleKey)}
         <div class="group">
           <div class="controls">
@@ -465,6 +496,15 @@
         </div>
       {/each}
     </div>
+    {#if more}
+      <button
+        type="button"
+        class="more"
+        aria-label={t("ribbon-more")}
+        title={t("ribbon-more")}
+        onclick={() => body?.scrollBy({ left: body.clientWidth * 0.7, behavior: "smooth" })}
+      >›</button>
+    {/if}
   {/if}
 </section>
 
@@ -475,6 +515,7 @@
     background: var(--yaz-bg-secondary);
     border-block-end: 1px solid var(--yaz-border);
     flex: none;
+    position: relative;
   }
 
   /* Vertical: the tabs run down the side and the groups stack, for a wide
@@ -604,6 +645,26 @@
        is better than pushing the window wider than the screen. */
     overflow-x: auto;
     overflow-y: hidden;
+  }
+
+  /* More commands past the edge: said, and one press brings them in. */
+  .more {
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-end: 0;
+    block-size: 6.75rem;
+    inline-size: 1.75rem;
+    padding: 0;
+    font-size: 1.25rem;
+    color: var(--yaz-text-primary);
+    background: var(--yaz-bg-secondary);
+    border: 0;
+    border-inline-start: 1px solid var(--yaz-border);
+    cursor: pointer;
+  }
+
+  .more:hover {
+    color: var(--yaz-accent);
   }
 
   .ribbon.vertical .body {

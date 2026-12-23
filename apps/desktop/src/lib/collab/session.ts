@@ -84,6 +84,9 @@ export class Session {
   onFolder: ((report: FolderReport) => void) | null = null;
   /** Called when somebody's compile of the project finished. */
   onCompiled: ((succeeded: boolean) => void) | null = null;
+  /** Called when somebody's agent is about to write a file, and when it has. */
+  onAgent: ((agent: { name: string; login: string; path: string; working: boolean }) => void) | null =
+    null;
 
   private link: Link | null = null;
   private epoch: string | null = null;
@@ -387,6 +390,16 @@ export class Session {
         break;
       case "compiled":
         this.onCompiled?.(message.succeeded === true);
+        break;
+      case "agent":
+        if (typeof message.path === "string" && typeof message.login === "string") {
+          this.onAgent?.({
+            name: typeof message.name === "string" ? message.name : message.login,
+            login: message.login,
+            path: message.path,
+            working: message.working === true,
+          });
+        }
         break;
       default:
         // `upstream` is for the interface of a later step.

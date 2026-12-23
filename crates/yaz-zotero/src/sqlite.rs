@@ -677,7 +677,7 @@ fn escape_like(query: &str) -> String {
 /// The one-based page from an annotation's `position`, which Zotero stores as
 /// JSON with a zero-based `pageIndex` for PDFs and something else for EPUBs
 /// and snapshots.
-fn page_of(position: &str) -> Option<u32> {
+pub(crate) fn page_of(position: &str) -> Option<u32> {
     let value: serde_json::Value = serde_json::from_str(position).ok()?;
     let index = value.get("pageIndex")?.as_u64()?;
     u32::try_from(index).ok()?.checked_add(1)

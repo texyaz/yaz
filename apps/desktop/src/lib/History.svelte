@@ -35,6 +35,8 @@
     onrefresh: () => void;
     ondiff: (path: string) => Promise<string>;
     onopen: (path: string) => void;
+    /** Show the versions beside the text, with what each changed marked in it. */
+    onbeside?: (() => void) | undefined;
   }
 
   let {
@@ -50,6 +52,7 @@
     onrefresh,
     ondiff,
     onopen,
+    onbeside,
   }: Props = $props();
 
   /** Whether there is a history to read: recorded by yaz, or a repository. */
@@ -281,6 +284,11 @@
       {/if}
 
       <h3 class="section">{t("vcs-versions")}</h3>
+      {#if onbeside && commits.length > 0}
+        <button type="button" class="beside" onclick={onbeside}>
+          {t("history-open-beside")}
+        </button>
+      {/if}
       {#if commits.length === 0}
         <p class="empty-line">{t("vcs-empty")}</p>
       {:else}
@@ -315,6 +323,18 @@
 </div>
 
 <style>
+  .beside {
+    margin: 0 var(--yaz-space-3) var(--yaz-space-2);
+    padding: 2px var(--yaz-space-2);
+    font: inherit;
+    font-size: var(--yaz-font-size-sm);
+    color: var(--yaz-accent);
+    background: var(--yaz-bg-primary);
+    border: 1px solid var(--yaz-accent);
+    border-radius: var(--yaz-radius-sm);
+    cursor: pointer;
+  }
+
   .history {
     block-size: 100%;
     display: flex;

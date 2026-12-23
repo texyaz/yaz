@@ -11,7 +11,7 @@
 //!
 //! [ADR-0007]: https://github.com/GeneralPawz/yaz/blob/main/docs/adr/0007-latex-compilation-engines.md
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use std::process::Command;
 use yaz_core::project::Project;
 use yaz_core::settings::LatexInstall;
@@ -133,6 +133,31 @@ fn latexmk_flag(engine: &str) -> &'static str {
 /// like something crashing.
 ///
 /// A no-op everywhere else: only Windows has this behaviour.
+/// The search path that finds a project's own classes, styles and `.bst`.
+///
+/// A project in numbered folders keeps them in `60_style` (the layout
+/// `create_project` offers), where TeX does not look on its own. Its
+/// `latexmkrc` says so too, but that is read only when latexmk runs and is
+/// Perl from the repository; this works for a bare engine as well and runs
+/// nothing. The trailing separator keeps TeX's own tree after it, and a path
+/// the user already set stays in front.
+fn style_search_path(root: &Utf8Path, variable: &str) -> Option<std::ffi::OsString> {
+    if !root.join("60_style").is_dir() {
+        return None;
+    }
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let mut path = std::ffi::OsString::from(format!("./60_style//{separator}"));
+    if let Some(existing) = std::env::var_os(variable) {
+        let mut combined = existing;
+        if !combined.is_empty() && !combined.to_string_lossy().ends_with(separator) {
+            combined.push(separator);
+        }
+        combined.push(&path);
+        path = combined;
+    }
+    Some(path)
+}
+
 pub(crate) fn suppress_console(command: &mut Command) {
     #[cfg(windows)]
     {
@@ -229,6 +254,11 @@ impl CompileEngine for SystemEngine {
         // and \bibliography paths resolve the way the author wrote them.
         command.current_dir(project.root.as_std_path());
         command.arg(project.entry.as_str());
+        for variable in ["TEXINPUTS", "BSTINPUTS"] {
+            if let Some(path) = style_search_path(&project.root, variable) {
+                command.env(variable, path);
+            }
+        }
         // A compile is a console application too, and without this every build
         // flashes a black window over whatever the user is reading.
         suppress_console(&mut command);
@@ -264,6 +294,25 @@ impl CompileEngine for SystemEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_numbered_project_finds_its_own_styles() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf-8");
+        assert!(style_search_path(&root, "TEXINPUTS").is_none());
+
+        std::fs::create_dir(root.join("60_style")).expect("mkdir");
+        let path = style_search_path(&root, "BSTINPUTS")
+            .expect("a path")
+            .to_string_lossy()
+            .into_owned();
+        assert!(path.contains("./60_style//"), "{path}");
+        // TeX's own tree must still come after it, or nothing else is found.
+        assert!(
+            path.ends_with(if cfg!(windows) { ";" } else { ":" }),
+            "{path}"
+        );
+    }
 
     #[test]
     fn resolve_falls_back_to_a_bare_path_lookup_with_no_installs() {

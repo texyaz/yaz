@@ -9681,6 +9681,7 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "tectonic",
+ "tectonic_bridge_core",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",

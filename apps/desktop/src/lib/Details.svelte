@@ -27,9 +27,17 @@
   interface Props {
     /** What was last clicked, or null when nothing has been. */
     detail: Detail | null;
+    /**
+     * Drawn under the row that was clicked, not in a pane of its own.
+     *
+     * It was a tab once, and an empty one until a row in another tab was
+     * clicked: two tabs open to answer one question. Under the row, the answer
+     * is where the eye already is.
+     */
+    inline?: boolean;
   }
 
-  let { detail }: Props = $props();
+  let { detail, inline = false }: Props = $props();
 
   /** Whether an action is running, so a second click cannot start it twice. */
   let running = $state<string | null>(null);
@@ -81,7 +89,7 @@
   }
 </script>
 
-<div class="details">
+<div class="details" class:inline>
   {#if !detail}
     <p class="empty">{t("details-empty")}</p>
   {:else}
@@ -273,6 +281,13 @@
     block-size: 100%;
     overflow-y: auto;
     background: var(--yaz-bg-primary);
+  }
+
+  .details.inline {
+    block-size: auto;
+    overflow: visible;
+    background: var(--yaz-bg-secondary);
+    border-block: 1px solid var(--yaz-border);
   }
 
   .empty {

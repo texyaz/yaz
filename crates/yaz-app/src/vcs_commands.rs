@@ -298,6 +298,67 @@ pub fn vcs_history(root: String) -> Result<Vec<Commit>> {
         .map_err(vcs_error)
 }
 
+/// The versions that changed one file, most recent first.
+#[tauri::command]
+pub fn vcs_history_of(root: String, path: String) -> Result<Vec<Commit>> {
+    let root = canonical(&root)?;
+    let relative =
+        inside(&path).ok_or_else(|| CommandError::new("vcs-error-paths", path.clone()))?;
+    let Some(kind) = readable(&root)? else {
+        return Ok(Vec::new());
+    };
+    yaz_vcs::backend(kind)
+        .history_of(&root, relative, HISTORY_LIMIT)
+        .map_err(vcs_error)
+}
+
+/// The files a version changed against the one before it.
+#[tauri::command]
+pub fn vcs_files_changed(root: String, commit: String) -> Result<Vec<FileChange>> {
+    let root = canonical(&root)?;
+    let Some(kind) = readable(&root)? else {
+        return Ok(Vec::new());
+    };
+    yaz_vcs::backend(kind)
+        .files_changed(&root, &commit)
+        .map_err(vcs_error)
+}
+
+/// One file's text as a version recorded it; `None` when that version has no
+/// such file, or it is not text.
+#[tauri::command]
+pub fn vcs_file_at(root: String, commit: String, path: String) -> Result<Option<String>> {
+    let root = canonical(&root)?;
+    let relative =
+        inside(&path).ok_or_else(|| CommandError::new("vcs-error-paths", path.clone()))?;
+    let Some(kind) = readable(&root)? else {
+        return Err(vcs_error(yaz_vcs::Error::NotInitialised));
+    };
+    yaz_vcs::backend(kind)
+        .file_at(&root, &commit, relative)
+        .map_err(vcs_error)
+}
+
+/// Put one file back to how a version recorded it.
+#[tauri::command]
+pub fn vcs_restore_file(
+    locks: tauri::State<'_, FolderLocks>,
+    root: String,
+    commit: String,
+    path: String,
+) -> Result<()> {
+    let root = canonical(&root)?;
+    let relative =
+        inside(&path).ok_or_else(|| CommandError::new("vcs-error-paths", path.clone()))?;
+    let _folder = locks.lock(&root)?;
+    let Some(kind) = readable(&root)? else {
+        return Err(vcs_error(yaz_vcs::Error::NotInitialised));
+    };
+    yaz_vcs::backend(kind)
+        .restore_file(&root, &commit, relative)
+        .map_err(vcs_error)
+}
+
 /// Put the project back to a recorded version.
 #[tauri::command]
 pub fn vcs_restore(

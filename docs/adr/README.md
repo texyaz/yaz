@@ -68,3 +68,5 @@ decision we later reversed is more valuable than a tidy directory.
 | [0040](0040-a-review-lives-in-the-source.md)                    | A review lives in the source, as the `changes` package writes it                  | Proposed |
 | [0041](0041-the-web-server-carries-files-and-events.md)         | The web server carries files both ways, and events to one page                    | Proposed |
 | [0042](0042-notes-for-the-agent-beside-the-paper.md)            | Notes for the agent live beside the paper, and the agent answers with suggestions | Proposed |
+| [0043](0043-a-proofed-file-loses-its-marks.md) | A file whose AI sentences are all proofed loses its marks | Proposed |
+| [0044](0044-history-beside-the-text.md) | The history is read beside the text, in the text | Proposed |

@@ -105,6 +105,21 @@ pub enum HostMessage {
         /// When, as RFC 3339.
         at: String,
     },
+    /// Somebody's agent is changing a file from outside, or has done so.
+    ///
+    /// A change made through the folder has no author: it arrives as "the
+    /// folder changed". Said beside it, the pages can show whose agent it
+    /// was and where it wrote.
+    Agent {
+        /// Whose agent, as shown: the person's name.
+        name: String,
+        /// The person's login, to tell two people of one name apart.
+        login: String,
+        /// The shared path it writes.
+        path: String,
+        /// `true` before the write, `false` once it is in the session.
+        working: bool,
+    },
 }
 
 /// The frame for a host message.

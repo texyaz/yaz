@@ -226,6 +226,36 @@ pub trait VersionControl: Send + Sync {
     /// Recorded versions, most recent first.
     fn history(&self, root: &Utf8Path, limit: usize) -> Result<Vec<Commit>>;
 
+    /// The recorded versions that changed one file, most recent first.
+    fn history_of(&self, root: &Utf8Path, path: &Utf8Path, limit: usize) -> Result<Vec<Commit>> {
+        let _ = (root, path, limit);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
+
+    /// The files a version changed against the one before it.
+    fn files_changed(&self, root: &Utf8Path, commit: &str) -> Result<Vec<FileChange>> {
+        let _ = (root, commit);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
+
+    /// One file's text as a version recorded it. `None` when the version has
+    /// no such file, or the file is not text or is too large to show.
+    fn file_at(&self, root: &Utf8Path, commit: &str, path: &Utf8Path) -> Result<Option<String>> {
+        let _ = (root, commit, path);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
+
+    /// Put one file back to how a version recorded it, leaving every other
+    /// file alone.
+    ///
+    /// Unlike [`restore`](Self::restore) this does not refuse a working tree
+    /// with changes in *other* files: they are not touched. It refuses when
+    /// this file itself has changes that no version holds.
+    fn restore_file(&self, root: &Utf8Path, commit: &str, path: &Utf8Path) -> Result<()> {
+        let _ = (root, commit, path);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
+
     /// Put the project back to a recorded version.
     ///
     /// Refuses when the working tree has uncommitted changes, rather than

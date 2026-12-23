@@ -41,7 +41,29 @@ export interface Verdict {
   citationKey: string | null;
 }
 
-export type Entry = Inserted | Verdict;
+/**
+ * A proofed sentence whose mark was taken out of the source, when its whole
+ * file had been checked (ADR-0043).
+ *
+ * From here on the `.tex` no longer says the sentence began as an AI's: this
+ * entry does, with what the AI wrote and what it had become.
+ */
+export interface Finalised {
+  kind: "finalised";
+  at: string;
+  project: string;
+  /** The file the sentence is in, relative to the project. */
+  file: string | null;
+  keys: string[];
+  /** What the AI wrote, where the journal still has it. */
+  ai: string | null;
+  /** The sentence as it stands in the finished text. */
+  final: string;
+  /** Whether the author changed it on the way. */
+  changed: boolean;
+}
+
+export type Entry = Inserted | Verdict | Finalised;
 
 export interface Settings {
   /** The author's style guide, which the AI reads before writing. */
@@ -50,12 +72,15 @@ export interface Settings {
   proposedGuide: { text: string; at: string } | null;
   /** Record a git version when a sentence is proofed or rejected. */
   commitOnProof: boolean;
+  /** Which sentences the tab lists: the open file's, or the whole paper's. */
+  scope: "file" | "paper";
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   styleGuide: "",
   proposedGuide: null,
   commitOnProof: true,
+  scope: "file",
 };
 
 /** The paper's name, as entries record it: the project folder's name. */
@@ -108,7 +133,8 @@ export function wasEdited(original: Inserted | null, body: string): boolean {
  */
 export function lessons(entries: readonly Entry[], limit: number) {
   const verdicts = entries.filter(
-    (entry): entry is Verdict => entry.kind !== "inserted",
+    (entry): entry is Verdict =>
+      entry.kind === "proofed" || entry.kind === "rejected",
   );
   const rewritten = verdicts
     .filter(

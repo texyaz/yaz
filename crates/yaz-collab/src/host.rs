@@ -61,6 +61,17 @@ pub enum HostEvent {
         /// When, as RFC 3339.
         at: String,
     },
+    /// Somebody's agent writes a file from outside the session.
+    Agent {
+        /// The person whose agent it is.
+        name: String,
+        /// Their login.
+        login: String,
+        /// The shared path.
+        path: String,
+        /// Before the write (`true`) or after it (`false`).
+        working: bool,
+    },
 }
 
 impl HostEvent {

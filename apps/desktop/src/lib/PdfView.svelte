@@ -68,12 +68,19 @@
      * coordinate system SyncTeX records in, converted here because this is the
      * only place that knows the page's size and the scale it was drawn at.
      */
-    onclickpoint?: ((page: number, x: number, y: number) => void) | undefined;
+    onclickpoint?:
+      | ((page: number, x: number, y: number, margin: number | null) => void)
+      | undefined;
     /**
      * A page was double-clicked on a word: the point as for `onclickpoint`,
      * and the word with its neighbours, so the source can be searched for it.
+     * `margin` in both: set when the point is in the outer part of the page,
+     * where a comment's mark is. It is the middle of the page
+     * across, a place at the same height that does have text.
      */
-    onwordpoint?: ((page: number, x: number, y: number, word: PdfWord | null) => void) | undefined;
+    onwordpoint?:
+      | ((page: number, x: number, y: number, word: PdfWord | null, margin: number | null) => void)
+      | undefined;
     /**
      * Text was selected in the PDF and a purpose chosen for it: a note for
      * the agent, or a comment for colleagues (ADR-0042, ADR-0040).
@@ -161,10 +168,17 @@
     if (box.width === 0 || box.height === 0) return null;
     return {
       page,
+      width,
       height,
       x: ((event.clientX - box.left) / box.width) * width,
       y: ((event.clientY - box.top) / box.height) * height,
     };
+  }
+
+  /** The page's middle across, for a point in the outer part of the page. */
+  function marginOf(point: { x: number; width: number }): number | null {
+    const across = point.x / point.width;
+    return across < 0.15 || across > 0.8 ? point.width / 2 : null;
   }
 
   async function onpagedblclick(event: MouseEvent) {
@@ -173,12 +187,13 @@
     const point = pointOf(event);
     if (!point) return;
     let word: PdfWord | null = layerWordAt(point.page, event);
+    const margin = marginOf(point);
     try {
       word ??= wordAt(await runsOn(point.page, point.height), point.x, point.y);
     } catch {
       // No text layer to read: the line is still worth going to.
     }
-    onwordpoint(point.page, point.x, point.y, word);
+    onwordpoint(point.page, point.x, point.y, word, margin);
   }
 
   /** The marks left by the last `reveal`, taken away when the next one comes or on a click. */
@@ -304,7 +319,11 @@
     if (event.detail > 1) return;
     const point = pointOf(event);
     if (!point) return;
-    clickTimer = setTimeout(() => onclickpoint?.(point.page, point.x, point.y), 280);
+    const margin = marginOf(point);
+    clickTimer = setTimeout(
+      () => onclickpoint?.(point.page, point.x, point.y, margin),
+      280,
+    );
   }
 
   /** A single click waits this long to be sure it is not the start of a double one. */
@@ -385,10 +404,152 @@
     }
   }
 
+  /**
+   * How large the pages are shown, in percent of fitting the pane's width.
+   *
+   * The pane's own, like the editor's: Ctrl and the wheel over a PDF is a
+   * request to look closer at the page, and letting it fall through to the
+   * browser enlarges the ribbon and the source with it.
+   */
+  let zoom = $state(100);
+  let hovered = false;
+
+  /** Give every page its width for the current zoom. */
+  function sizePages() {
+    const room = scroller?.clientWidth ?? 0;
+    for (const box of container?.querySelectorAll<HTMLElement>(".pagebox") ?? []) {
+      const canvas = box.querySelector("canvas.page") as HTMLCanvasElement | null;
+      if (!canvas) continue;
+      // The width the page was first drawn at. The bitmap may since have been
+      // redrawn larger for a zoom, so its own width no longer says.
+      const base = Number(canvas.dataset.base) || canvas.width;
+      if (zoom === 100 || room === 0) {
+        // As wide as first drawn, never wider than the pane.
+        canvas.style.inlineSize = `${base}px`;
+        canvas.style.maxInlineSize = "";
+        box.style.maxInlineSize = "";
+        continue;
+      }
+      const fitted = Math.min(base, room);
+      canvas.style.inlineSize = `${Math.round((fitted * zoom) / 100)}px`;
+      canvas.style.maxInlineSize = "none";
+      box.style.maxInlineSize = "none";
+    }
+    fitTextLayers();
+    clearTimeout(sharpenTimer);
+    sharpenTimer = setTimeout(() => void sharpen(), 200);
+  }
+
+  let sharpenTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Redraw the pages in view at the size they are now shown.
+   *
+   * A page is drawn once, a little larger than it is first shown. Enlarged
+   * past that it is a stretched bitmap, and the reason to zoom in on a page is
+   * to read it. Only the pages in view, and only once the zooming has paused:
+   * forty pages at four times the pixels is memory nobody asked for.
+   */
+  async function sharpen() {
+    const doc = shown as unknown as {
+      getPage(n: number): Promise<{
+        getViewport(o: { scale: number }): { width: number; height: number };
+        render(o: object): { promise: Promise<void> };
+      }>;
+    } | null;
+    if (!doc || !scroller) return;
+    const view = scroller.getBoundingClientRect();
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
+    for (const box of container?.querySelectorAll<HTMLElement>(".pagebox") ?? []) {
+      const bounds = box.getBoundingClientRect();
+      if (bounds.bottom < view.top - view.height || bounds.top > view.bottom + view.height) continue;
+      const canvas = box.querySelector("canvas.page") as HTMLCanvasElement | null;
+      const points = Number(canvas?.dataset.width);
+      if (!canvas || !points) continue;
+      const want = Math.min(5, (canvas.clientWidth * ratio) / points);
+      const have = canvas.width / points;
+      if (want <= have * 1.1) continue;
+      const page = await doc.getPage(Number(box.dataset.page));
+      const viewport = page.getViewport({ scale: want });
+      // Drawn aside and swapped in, so the page never shows half-painted.
+      const fresh = document.createElement("canvas");
+      fresh.width = viewport.width;
+      fresh.height = viewport.height;
+      const ctx = fresh.getContext("2d");
+      if (!ctx) continue;
+      await page.render({ canvas: fresh, canvasContext: ctx, viewport }).promise;
+      if (shown !== (doc as unknown)) return;
+      canvas.width = fresh.width;
+      canvas.height = fresh.height;
+      canvas.getContext("2d")?.drawImage(fresh, 0, 0);
+    }
+  }
+
+  /** Zoom, keeping what is under the pointer where it is. */
+  function zoomTo(next: number, at?: { x: number; y: number }) {
+    const clamped = Math.min(400, Math.max(25, Math.round(next)));
+    if (clamped === zoom || !scroller) return;
+    const ratio = clamped / zoom;
+    const x = at?.x ?? scroller.clientWidth / 2;
+    const y = at?.y ?? scroller.clientHeight / 2;
+    const left = scroller.scrollLeft + x;
+    const top = scroller.scrollTop + y;
+    zoom = clamped;
+    // A mark is placed in pixels of the size it was made at.
+    clearMarks();
+    picked = null;
+    sizePages();
+    scroller.scrollLeft = left * ratio - x;
+    scroller.scrollTop = top * ratio - y;
+  }
+
   $effect(() => {
-    if (!container) return;
-    const observer = new ResizeObserver(() => fitTextLayers());
+    if (!scroller) return;
+    const pane = scroller;
+    // By hand and not passive: the browser's own zoom is the default action,
+    // and only a listener that may cancel can stop it.
+    const wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const bounds = pane.getBoundingClientRect();
+      zoomTo(zoom * (event.deltaY < 0 ? 1.1 : 1 / 1.1), {
+        x: event.clientX - bounds.left,
+        y: event.clientY - bounds.top,
+      });
+    };
+    // Scrolled to pages that were out of view when the zoom settled.
+    const scrolled = () => {
+      if (zoom <= 100) return;
+      clearTimeout(sharpenTimer);
+      sharpenTimer = setTimeout(() => void sharpen(), 200);
+    };
+    pane.addEventListener("scroll", scrolled, { passive: true });
+    const enter = () => (hovered = true);
+    const leave = () => (hovered = false);
+    // Ctrl+0 is the browser's "actual size"; over the PDF it is the PDF's.
+    const key = (event: KeyboardEvent) => {
+      if (!hovered || !(event.ctrlKey || event.metaKey) || event.key !== "0") return;
+      event.preventDefault();
+      zoomTo(100);
+    };
+    pane.addEventListener("wheel", wheel, { passive: false });
+    pane.addEventListener("mouseenter", enter);
+    pane.addEventListener("mouseleave", leave);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      pane.removeEventListener("wheel", wheel);
+      pane.removeEventListener("scroll", scrolled);
+      pane.removeEventListener("mouseenter", enter);
+      pane.removeEventListener("mouseleave", leave);
+      window.removeEventListener("keydown", key, true);
+    };
+  });
+
+  $effect(() => {
+    if (!container || !scroller) return;
+    const observer = new ResizeObserver(() => sizePages());
     observer.observe(container);
+    observer.observe(scroller);
     return () => observer.disconnect();
   });
 
@@ -433,6 +594,7 @@
           // move where a click lands.
           const unscaled = page.getViewport({ scale: 1 });
           canvas.dataset.page = String(n);
+          canvas.dataset.base = String(viewport.width);
           canvas.dataset.width = String(unscaled.width);
           canvas.dataset.height = String(unscaled.height);
           const ctx = canvas.getContext("2d");
@@ -476,7 +638,7 @@
         }
 
         container.replaceChildren(...rendered);
-        requestAnimationFrame(fitTextLayers);
+        requestAnimationFrame(sizePages);
         onpages?.(doc.numPages);
       } catch (error) {
         if (!cancelled) renderError = String(error);
@@ -520,6 +682,11 @@
     onmousedown={onpagedown}
     onmouseup={onpageup}
   ></div>
+  {#if zoom !== 100}
+    <button type="button" class="zoom" title={t("pdf-zoom-reset")} onclick={() => zoomTo(100)}>
+      {zoom}%
+    </button>
+  {/if}
   {#if picked}
     <div
       class="pickbar"
@@ -547,7 +714,9 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    align-items: center;
+    /* `safe`: a page zoomed wider than the pane starts at its left edge, so
+       all of it can be scrolled to. */
+    align-items: safe center;
     gap: var(--yaz-space-4);
   }
 
@@ -622,6 +791,22 @@
     z-index: 0;
     cursor: default;
     user-select: none;
+  }
+
+  .zoom {
+    position: sticky;
+    inset-block-end: var(--yaz-space-2);
+    inset-inline-start: calc(100% - 4.5rem);
+    z-index: 3;
+    padding-block: 2px;
+    padding-inline: var(--yaz-space-2);
+    font: inherit;
+    font-size: var(--yaz-font-size-sm);
+    color: var(--yaz-text-secondary);
+    background: var(--yaz-bg-primary);
+    border: 1px solid var(--yaz-border);
+    border-radius: var(--yaz-radius-sm);
+    cursor: pointer;
   }
 
   .pickbar {

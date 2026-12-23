@@ -368,6 +368,95 @@ impl VersionControl for Git {
             .collect())
     }
 
+    fn history_of(&self, root: &Utf8Path, path: &Utf8Path, limit: usize) -> Result<Vec<Commit>> {
+        if !root.join(".git").as_std_path().exists() {
+            return Err(Error::NotInitialised);
+        }
+        let format = format!("--pretty=format:%H{UNIT}%h{UNIT}%an{UNIT}%aI{UNIT}%s{RECORD}");
+        let output = match run(
+            root,
+            &[
+                "log",
+                &format,
+                &format!("--max-count={limit}"),
+                "--",
+                path.as_str(),
+            ],
+        ) {
+            Ok(output) => output,
+            Err(Error::Tool { .. }) => return Ok(Vec::new()),
+            Err(other) => return Err(other),
+        };
+        Ok(output
+            .split(RECORD)
+            .filter(|record| !record.trim().is_empty())
+            .filter_map(parse_commit)
+            .collect())
+    }
+
+    fn files_changed(&self, root: &Utf8Path, commit: &str) -> Result<Vec<FileChange>> {
+        let commit = version_name(commit)?;
+        // `--root` so the first version lists its files too; `-z` so a name
+        // with a space or a quote arrives as it is.
+        let output = run(
+            root,
+            &[
+                "diff-tree",
+                "--no-commit-id",
+                "--name-status",
+                "--no-renames",
+                "-r",
+                "-z",
+                "--root",
+                commit,
+            ],
+        )?;
+        let mut fields = output.split('\0').filter(|field| !field.is_empty());
+        let mut changes = Vec::new();
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            changes.push(FileChange {
+                path: path.to_owned(),
+                kind: match status {
+                    "A" => ChangeKind::Added,
+                    "M" => ChangeKind::Modified,
+                    "D" => ChangeKind::Deleted,
+                    _ => ChangeKind::Other,
+                },
+            });
+        }
+        Ok(changes)
+    }
+
+    fn file_at(&self, root: &Utf8Path, commit: &str, path: &Utf8Path) -> Result<Option<String>> {
+        let commit = version_name(commit)?;
+        let mut command = Command::new("git");
+        command
+            .current_dir(root.as_std_path())
+            .args(["show", &format!("{commit}:{path}")])
+            .stdin(std::process::Stdio::null());
+        suppress_console(&mut command);
+        let output = command.output()?;
+        // Not in that version: an answer, not a failure.
+        if !output.status.success() || output.stdout.len() > FILE_LIMIT {
+            return Ok(None);
+        }
+        Ok(String::from_utf8(output.stdout).ok())
+    }
+
+    fn restore_file(&self, root: &Utf8Path, commit: &str, path: &Utf8Path) -> Result<()> {
+        let commit = version_name(commit)?;
+        if !root.join(".git").as_std_path().exists() {
+            return Err(Error::NotInitialised);
+        }
+        // What this file holds that no version does would be gone for good.
+        let pending = run(root, &["status", "--porcelain", "--", path.as_str()])?;
+        if !pending.trim().is_empty() {
+            return Err(Error::WouldLoseChanges);
+        }
+        run(root, &["checkout", commit, "--", path.as_str()])?;
+        Ok(())
+    }
+
     fn restore(&self, root: &Utf8Path, commit: &str) -> Result<()> {
         let status = self.status(root)?;
         if !status.initialised {
@@ -385,6 +474,23 @@ impl VersionControl for Git {
         // restore. Recording the result is the caller's decision.
         run(root, &["checkout", commit, "--", "."])?;
         Ok(())
+    }
+}
+
+/// Largest file a version is asked to show: a text, not a data set.
+const FILE_LIMIT: usize = 2 * 1024 * 1024;
+
+/// A version's name as git takes it on a command line: a hash, and nothing
+/// that could be read as an option or a path.
+fn version_name(commit: &str) -> Result<&str> {
+    let valid = (4..=64).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    if valid {
+        Ok(commit)
+    } else {
+        Err(Error::Tool {
+            tool: "git",
+            detail: format!("not a version: {commit}"),
+        })
     }
 }
 
@@ -500,5 +606,82 @@ mod tests {
         assert!(parse_commit("only-one-field").is_none());
         assert!(parse_status_line("").is_none());
         assert!(parse_status_line("M").is_none());
+    }
+
+    /// A repository with two versions of two files, for the tests below.
+    fn two_versions() -> (tempfile::TempDir, camino::Utf8PathBuf, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let git = |args: &[&str]| run(&root, args).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Ada"]);
+        git(&["config", "user.email", "ada@x"]);
+        std::fs::write(root.join("a.tex"), "one\n").unwrap();
+        std::fs::write(root.join("b.tex"), "b\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "First"]);
+        let first = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        std::fs::write(root.join("a.tex"), "two\n").unwrap();
+        git(&["commit", "-q", "-am", "Second"]);
+        let second = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        (dir, root, first, second)
+    }
+
+    #[test]
+    fn a_file_can_be_read_and_put_back_as_a_version_had_it() {
+        if !git_exists() {
+            return;
+        }
+        let (_dir, root, first, second) = two_versions();
+        let git = Git::new();
+        let a = Utf8Path::new("a.tex");
+
+        assert_eq!(
+            git.file_at(&root, &first, a).unwrap().as_deref(),
+            Some("one\n")
+        );
+        assert_eq!(
+            git.file_at(&root, &second, a).unwrap().as_deref(),
+            Some("two\n")
+        );
+        // A file the version does not have is an answer, not an error.
+        assert_eq!(
+            git.file_at(&root, &first, Utf8Path::new("none.tex"))
+                .unwrap(),
+            None
+        );
+        // Nothing that is not a hash reaches git as an argument.
+        assert!(git.file_at(&root, "--output=x", a).is_err());
+
+        let changed = git.files_changed(&root, &second).unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].path, "a.tex");
+        // The first version lists what it began with.
+        assert_eq!(git.files_changed(&root, &first).unwrap().len(), 2);
+
+        assert_eq!(git.history_of(&root, a, 10).unwrap().len(), 2);
+        assert_eq!(
+            git.history_of(&root, Utf8Path::new("b.tex"), 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Unrecorded work in another file does not stop one file going back.
+        std::fs::write(root.join("b.tex"), "unsaved\n").unwrap();
+        git.restore_file(&root, &first, a).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.tex")).unwrap(),
+            "one\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("b.tex")).unwrap(),
+            "unsaved\n"
+        );
+        // Unrecorded work in the file itself does.
+        assert!(matches!(
+            git.restore_file(&root, &first, Utf8Path::new("b.tex")),
+            Err(Error::WouldLoseChanges)
+        ));
     }
 }

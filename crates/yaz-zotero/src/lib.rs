@@ -57,6 +57,9 @@ pub enum ActiveSource {
     ExportedBib,
     /// A read-only copy of the Zotero database. Offline.
     Sqlite,
+    /// The library as synced to zotero.org, read with a key. As current as
+    /// the writer's last sync, which Zotero does by itself within seconds.
+    WebLibrary,
     /// No source available.
     None,
 }
@@ -69,13 +72,17 @@ impl ActiveSource {
             ActiveSource::LocalApi => "zotero-source-local-api",
             ActiveSource::ExportedBib => "zotero-source-exported-bib",
             ActiveSource::Sqlite => "zotero-source-sqlite",
+            ActiveSource::WebLibrary => "zotero-source-web",
             ActiveSource::None => "zotero-source-none",
         }
     }
 
     /// Whether this source reflects the library as it is right now.
     pub fn is_live(&self) -> bool {
-        matches!(self, ActiveSource::BetterBibTeX | ActiveSource::LocalApi)
+        matches!(
+            self,
+            ActiveSource::BetterBibTeX | ActiveSource::LocalApi | ActiveSource::WebLibrary
+        )
     }
 }
 

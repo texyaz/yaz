@@ -93,6 +93,11 @@ export function compile(root: string): Promise<CompileResult> {
   return invoke<CompileResult>("compile_project", { root });
 }
 
+/** Whether the server has compiled this project since it started. */
+export function compileIsWarm(root: string): Promise<boolean> {
+  return invoke<boolean>("compile_is_warm", { root });
+}
+
 /** Whether the next compile first fetches the TeX files it needs. */
 export function compileFetchesFirst(): Promise<boolean> {
   return invoke<boolean>("compile_fetches_first");
@@ -404,7 +409,7 @@ export function saveBytesAs(
 
 /** Which Zotero source is answering, and whether it is current. */
 export interface ZoteroStatus {
-  source: "better-bibtex" | "local-api" | "exported-bib" | "sqlite" | "none";
+  source: "better-bibtex" | "local-api" | "exported-bib" | "sqlite" | "web" | "none";
   sourceKey: string;
   isLive: boolean;
   keysAreAuthoritative: boolean;
@@ -630,6 +635,30 @@ function revealed(answer: Revealed | boolean): boolean {
   return answer.found;
 }
 
+/** Where a source opens from the browser: the project's reader, zotero.org, or Zotero on this machine. */
+export type ZoteroTarget = "reader" | "web" | "app";
+
+const ZOTERO_TARGET_KEY = "yaz.zotero.target";
+
+/** The person's choice, kept in this browser. */
+export function zoteroTarget(): ZoteroTarget {
+  try {
+    const stored = localStorage.getItem(ZOTERO_TARGET_KEY);
+    if (stored === "web" || stored === "app") return stored;
+  } catch {
+    // No storage: the default.
+  }
+  return "reader";
+}
+
+export function setZoteroTarget(target: ZoteroTarget): void {
+  try {
+    localStorage.setItem(ZOTERO_TARGET_KEY, target);
+  } catch {
+    // Not kept; it still holds for nothing, which is the default.
+  }
+}
+
 /**
  * Select the item behind a citation key in Zotero. `false` when the library
  * has no item with that key. The link is the Rust side's to build.
@@ -639,7 +668,11 @@ export async function zoteroReveal(
   citationKey: string,
 ): Promise<boolean> {
   return revealed(
-    await invoke<Revealed>("plugin_zotero_reveal", { pluginId, citationKey }),
+    await invoke<Revealed>("plugin_zotero_reveal", {
+      pluginId,
+      citationKey,
+      target: zoteroTarget(),
+    }),
   );
 }
 
@@ -655,6 +688,7 @@ export async function zoteroRevealAnnotation(
       annotationKeys,
       citationKey,
       root,
+      target: zoteroTarget(),
     }),
   );
 }
@@ -1069,6 +1103,30 @@ export function vcsCommit(
   });
 }
 
+/** The versions that changed one file, most recent first. */
+export function vcsHistoryOf(root: string, path: string): Promise<Commit[]> {
+  return invoke<Commit[]>("vcs_history_of", { root, path });
+}
+
+/** The files a version changed against the one before it. */
+export function vcsFilesChanged(root: string, commit: string): Promise<FileChange[]> {
+  return invoke<FileChange[]>("vcs_files_changed", { root, commit });
+}
+
+/** One file's text as a version recorded it, or `null` when it has none. */
+export function vcsFileAt(
+  root: string,
+  commit: string,
+  path: string,
+): Promise<string | null> {
+  return invoke<string | null>("vcs_file_at", { root, commit, path });
+}
+
+/** Put one file back to how a version recorded it. */
+export function vcsRestoreFile(root: string, commit: string, path: string): Promise<void> {
+  return invoke<void>("vcs_restore_file", { root, commit, path });
+}
+
 /** The files that differ from the last version. */
 export function vcsChanges(root: string): Promise<FileChange[]> {
   return invoke<FileChange[]>("vcs_changes", { root });
@@ -1284,8 +1342,14 @@ export function createProject(
   parent: string,
   name: string,
   kind: string,
+  numbered = false,
 ): Promise<ProjectInfo> {
-  return invoke<ProjectInfo>("create_project", { parent, name, kind });
+  return invoke<ProjectInfo>("create_project", {
+    parent,
+    name,
+    kind,
+    layout: numbered ? "numbered" : "plain",
+  });
 }
 
 /** Whether a project is shared as a session, and why not if it is not. */
@@ -1356,6 +1420,13 @@ export function pluginVcsCommit(
   root: string,
   message: string,
   paths: string[],
+  author?: VersionAuthor | null,
 ): Promise<Commit | null> {
-  return invoke("plugin_vcs_commit", { pluginId, root, message, paths });
+  return invoke("plugin_vcs_commit", {
+    pluginId,
+    root,
+    message,
+    paths,
+    author: author ?? null,
+  });
 }

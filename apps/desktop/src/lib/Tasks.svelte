@@ -29,7 +29,8 @@
 -->
 <script lang="ts">
   import { t } from "./i18n";
-  import type { Task, TaskProject } from "@yaz/api";
+  import type { Detail, Task, TaskProject } from "@yaz/api";
+  import Details from "./Details.svelte";
 
   interface Props {
     /** Whether a project is open at all. */
@@ -54,6 +55,8 @@
     onrefresh: () => void;
     /** Describe this task in the Details tab. */
     onselect: (task: Task) => void;
+    /** What the last clicked task is, drawn under its row. */
+    detail?: Detail | null;
   }
 
   let {
@@ -68,9 +71,13 @@
     oncomplete,
     onrefresh,
     onselect,
+    detail = null,
   }: Props = $props();
 
   let draft = $state("");
+
+  /** The task whose description is open under its row. */
+  let open = $state<string | null>(null);
 
   function add() {
     const title = draft.trim();
@@ -157,13 +164,28 @@
       <!-- The row is the way into the details; the checkbox beside it is the
            way to be done with the task. Two things to click, because they are
            two different intentions. -->
-      <button type="button" class="body" onclick={() => onselect(node.task)}>
+      <button
+        type="button"
+        class="body"
+        aria-expanded={open === node.task.id}
+        onclick={() => {
+          if (open === node.task.id) {
+            open = null;
+            return;
+          }
+          open = node.task.id;
+          onselect(node.task);
+        }}
+      >
         <span class="title">{node.task.title}</span>
         {#if node.task.due}
           <span class="due">{node.task.due}</span>
         {/if}
       </button>
     </li>
+    {#if open === node.task.id && detail}
+      <li class="about"><Details {detail} inline /></li>
+    {/if}
     {@render rows(node.children, depth + 1)}
   {/each}
 {/snippet}
@@ -329,6 +351,11 @@
     margin: 0;
     padding: 0 0 var(--yaz-space-2);
     list-style: none;
+  }
+
+  li.about {
+    display: block;
+    padding: 0;
   }
 
   li {

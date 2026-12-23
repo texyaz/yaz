@@ -107,6 +107,10 @@ pub struct PluginHost {
     ///
     /// [ADR-0015]: https://github.com/GeneralPawz/yaz/blob/main/docs/adr/0015-performance-budgets.md
     zotero: RwLock<Option<Arc<Library>>>,
+    /// Each person's own library, read with the zotero.org key the door in
+    /// front of the web server named for them ([`PERSON_ZOTERO_HEADER`]).
+    /// Kept in memory only, for as long as this process runs.
+    personal_zotero: RwLock<HashMap<yaz_zotero::local_api::WebAccount, Arc<Library>>>,
     /// The open project roots, which scope [`Capability::FsProject`].
     ///
     /// One on the desktop. A web server hosts one window per browser tab and
@@ -143,6 +147,8 @@ pub struct PluginHost {
     /// Set once, by the program's own start-up options, and by nothing a
     /// plugin or the interface can call: see `yaz_zotero::local_api`.
     zotero_remote: std::sync::OnceLock<yaz_zotero::local_api::Endpoint>,
+    /// A zotero.org account to read instead, set the same way.
+    zotero_web: std::sync::OnceLock<yaz_zotero::local_api::WebAccount>,
     /// Whether links to Zotero and to a reader go back to the page to open,
     /// rather than to this machine's opener.
     ///
@@ -187,9 +193,11 @@ impl PluginHost {
         Self {
             brokers: RwLock::new(HashMap::new()),
             zotero: RwLock::new(None),
+            personal_zotero: RwLock::new(HashMap::new()),
             project_roots: RwLock::new(Vec::new()),
             zotero_data_dir: RwLock::new(None),
             zotero_remote: std::sync::OnceLock::new(),
+            zotero_web: std::sync::OnceLock::new(),
             links_in_browser: std::sync::atomic::AtomicBool::new(false),
             declared_tools: RwLock::new(HashMap::new()),
             writing_tools: RwLock::new(HashMap::new()),
@@ -218,9 +226,14 @@ impl PluginHost {
         let _ = self.zotero_remote.set(endpoint);
     }
 
-    /// Whether Zotero lives on another machine.
+    /// Read the library from zotero.org; see [`Self::use_remote_zotero`].
+    pub fn use_web_zotero(&self, account: yaz_zotero::local_api::WebAccount) {
+        let _ = self.zotero_web.set(account);
+    }
+
+    /// Whether Zotero lives on another machine (or on zotero.org).
     fn zotero_is_remote(&self) -> bool {
-        self.zotero_remote.get().is_some()
+        self.zotero_remote.get().is_some() || self.zotero_web.get().is_some()
     }
 
     /// Point the Zotero bridge at a specific data directory.
@@ -326,6 +339,7 @@ impl PluginHost {
             scratch: Utf8PathBuf::from_path_buf(std::env::temp_dir())
                 .unwrap_or_else(|_| Utf8PathBuf::from(".")),
             remote: self.zotero_remote.get().cloned(),
+            web: self.zotero_web.get().cloned(),
         };
         let library = Arc::new(Library::connect(&config, http).await);
         *slot = Some(library.clone());
@@ -450,6 +464,9 @@ impl PluginHost {
     /// could interleave with itself and lose an entry.
     ///
     /// [ADR-0008]: https://github.com/GeneralPawz/yaz/blob/main/docs/adr/0008-zotero-integration.md
+    // The person's key is the eighth: one more argument, not a struct that
+    // every caller would have to build for one call.
+    #[allow(clippy::too_many_arguments)]
     pub async fn ensure_in_bibliography(
         &self,
         plugin_id: &str,
@@ -458,6 +475,7 @@ impl PluginHost {
         bibliography: Option<String>,
         scheme: yaz_zotero::bib::KeyScheme,
         fields: yaz_zotero::bib::Fields,
+        person: Option<&yaz_zotero::local_api::WebAccount>,
     ) -> Result<CitationKey> {
         self.authorise(plugin_id, &Request::Zotero).await?;
 
@@ -469,7 +487,7 @@ impl PluginHost {
         self.authorise(plugin_id, &Request::FsWrite(&bib_path))
             .await?;
 
-        let library = self.library().await?;
+        let library = self.library_for(person).await?;
         // A lookup, not a search. Search matches titles and creator surnames, so
         // passing a key to it finds nothing at all — this originally did exactly
         // that, and every citation insert failed until a test caught it.
@@ -565,6 +583,7 @@ impl PluginHost {
         root: &Utf8Path,
         bibliography: Option<String>,
         fields: yaz_zotero::bib::Fields,
+        person: Option<&yaz_zotero::local_api::WebAccount>,
     ) -> Result<BibliographyRefresh> {
         self.authorise(plugin_id, &Request::Zotero).await?;
 
@@ -576,7 +595,7 @@ impl PluginHost {
         let mut contents = std::fs::read_to_string(bib_path.as_std_path())
             .map_err(|error| CommandError::new("zotero-error-io", error))?;
 
-        let library = self.library().await?;
+        let library = self.library_for(person).await?;
         let recorded = yaz_zotero::bib::recorded_items(&contents);
         let mut updated = 0usize;
         let mut missing = Vec::new();
@@ -617,7 +636,104 @@ impl PluginHost {
     /// upgraded from the offline copy to the live library.
     pub async fn reconnect_zotero(&self) {
         *self.zotero.write().await = None;
+        self.personal_zotero.write().await.clear();
     }
+
+    /// The Zotero item a `.bib` of the open project links this citation key
+    /// to (see `yaz_zotero::bib::linked_item`), if one does.
+    ///
+    /// Reads the project's `.bib` files, not the folders below `build/` or
+    /// a data folder: a bibliography is near the top, and a project with
+    /// thousands of data files must not be walked for every click.
+    pub(crate) async fn linked_in_bibliography(
+        &self,
+        citation_key: &str,
+    ) -> Option<yaz_zotero::reveal::Location> {
+        let roots = self.project_roots.read().await.clone();
+        for (root, _) in roots {
+            let walk = ignore::WalkBuilder::new(root.as_std_path())
+                .max_depth(Some(3))
+                .filter_entry(|entry| {
+                    let name = entry.file_name().to_string_lossy();
+                    !(name == "build" || name == "40_data" || name == "node_modules")
+                })
+                .build();
+            for entry in walk.filter_map(std::result::Result::ok) {
+                let path = entry.path();
+                if path.extension().is_none_or(|extension| extension != "bib") {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(path) else {
+                    continue;
+                };
+                if let Some((group, item_key)) = yaz_zotero::bib::linked_item(&text, citation_key) {
+                    return Some(yaz_zotero::reveal::Location {
+                        item_key,
+                        library: group.map_or(yaz_zotero::reveal::LibraryRef::User, |group| {
+                            yaz_zotero::reveal::LibraryRef::Group(group)
+                        }),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// The library for this person: their own on zotero.org when the request
+    /// named their key, otherwise the server's.
+    ///
+    /// # Why per person
+    ///
+    /// Whoever is signed in sees what the key reads. A server key that reads
+    /// the owner's personal library would show it to every co-author, so the
+    /// server's own key is meant to read only the shared groups, and each
+    /// person brings theirs: one key per person, made once, which the door
+    /// (papertool) holds and hands on with every request. yaz only ever reads
+    /// with it — every request this sends is a `GET`.
+    pub(crate) async fn library_for(
+        &self,
+        person: Option<&yaz_zotero::local_api::WebAccount>,
+    ) -> Result<Arc<Library>> {
+        let Some(account) = person else {
+            return self.library().await;
+        };
+        if let Some(library) = self.personal_zotero.read().await.get(account) {
+            return Ok(library.clone());
+        }
+        let http = yaz_core::net::http_client()
+            .map_err(|error| CommandError::new("zotero-error-http", error))?;
+        let config = yaz_zotero::Config {
+            data_dir: None,
+            scratch: Utf8PathBuf::from_path_buf(std::env::temp_dir())
+                .unwrap_or_else(|_| Utf8PathBuf::from(".")),
+            remote: None,
+            web: Some(account.clone()),
+        };
+        let library = Arc::new(Library::connect(&config, http).await);
+        let mut cache = self.personal_zotero.write().await;
+        // Bounded: one entry per person, and a key that changes leaves its
+        // old entry behind; a full cache starts over rather than growing.
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(account.clone(), library.clone());
+        Ok(library)
+    }
+}
+
+/// The header the door in front of a web server names a person's zotero.org
+/// key in. The web server passes it on to the command as an invoke header;
+/// nothing a page sends as an argument can set it.
+pub const PERSON_ZOTERO_HEADER: &str = "x-yaz-zotero-key";
+
+/// The person's own zotero.org key, when the request carried one.
+fn person_of(request: &tauri::ipc::Request<'_>) -> Option<yaz_zotero::local_api::WebAccount> {
+    request
+        .headers()
+        .get(PERSON_ZOTERO_HEADER)?
+        .to_str()
+        .ok()
+        .and_then(yaz_zotero::local_api::WebAccount::new)
 }
 
 fn denied_error(denied: &Denied) -> CommandError {
@@ -731,12 +847,14 @@ pub async fn plugin_zotero_refresh_bibliography(
     bibliography: Option<String>,
     fields: Option<yaz_zotero::bib::Fields>,
     host: tauri::State<'_, PluginHost>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<BibliographyRefresh> {
     host.refresh_bibliography(
         &plugin_id,
         &Utf8PathBuf::from(root),
         bibliography,
         fields.unwrap_or_default(),
+        person_of(&request).as_ref(),
     )
     .await
 }
@@ -746,9 +864,10 @@ pub async fn plugin_zotero_refresh_bibliography(
 pub async fn plugin_zotero_status(
     plugin_id: String,
     host: tauri::State<'_, PluginHost>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<ZoteroStatus> {
     host.authorise(&plugin_id, &Request::Zotero).await?;
-    let library = host.library().await?;
+    let library = host.library_for(person_of(&request).as_ref()).await?;
     let source = library.source();
     Ok(ZoteroStatus {
         source: source_id(source).to_owned(),
@@ -770,6 +889,7 @@ fn source_id(source: ActiveSource) -> &'static str {
         ActiveSource::LocalApi => "local-api",
         ActiveSource::ExportedBib => "exported-bib",
         ActiveSource::Sqlite => "sqlite",
+        ActiveSource::WebLibrary => "web",
         ActiveSource::None => "none",
     }
 }
@@ -781,9 +901,10 @@ pub async fn plugin_zotero_search(
     query: String,
     limit: usize,
     host: tauri::State<'_, PluginHost>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Vec<ZoteroItemDto>> {
     host.authorise(&plugin_id, &Request::Zotero).await?;
-    let library = host.library().await?;
+    let library = host.library_for(person_of(&request).as_ref()).await?;
     // Bounded here rather than trusting the caller: an unbounded limit from the
     // webview would let a plugin pull an entire library across the IPC boundary
     // in one call.
@@ -810,9 +931,10 @@ pub async fn plugin_zotero_annotations(
     plugin_id: String,
     item_key: String,
     host: tauri::State<'_, PluginHost>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Vec<ZoteroAnnotationDto>> {
     host.authorise(&plugin_id, &Request::Zotero).await?;
-    let library = host.library().await?;
+    let library = host.library_for(person_of(&request).as_ref()).await?;
     let annotations = library.annotations(&item_key).await.map_err(zotero_error)?;
 
     Ok(annotations
@@ -860,6 +982,8 @@ pub struct CitationKey {
 ///
 /// [ADR-0008]: https://github.com/GeneralPawz/yaz/blob/main/docs/adr/0008-zotero-integration.md
 #[tauri::command]
+// A command's arguments are what the page sends, named; the request is the eighth.
+#[allow(clippy::too_many_arguments)]
 pub async fn plugin_zotero_ensure_in_bibliography(
     plugin_id: String,
     root: String,
@@ -868,6 +992,7 @@ pub async fn plugin_zotero_ensure_in_bibliography(
     scheme: Option<yaz_zotero::bib::KeyScheme>,
     fields: Option<yaz_zotero::bib::Fields>,
     host: tauri::State<'_, PluginHost>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<CitationKey> {
     host.ensure_in_bibliography(
         &plugin_id,
@@ -876,6 +1001,7 @@ pub async fn plugin_zotero_ensure_in_bibliography(
         bibliography,
         scheme.unwrap_or_default(),
         fields.unwrap_or_default(),
+        person_of(&request).as_ref(),
     )
     .await
 }
@@ -939,21 +1065,34 @@ pub async fn plugin_zotero_launch(
 pub async fn plugin_zotero_reveal(
     plugin_id: String,
     citation_key: String,
+    target: Option<String>,
     host: tauri::State<'_, PluginHost>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Revealed> {
     host.authorise(&plugin_id, &Request::Zotero).await?;
-    let library = host.library().await?;
-    let found = library
-        .locate_citation_key(&citation_key)
-        .await
-        .map_err(zotero_error)?;
+    // The entry's own link first: exact, and no library needs asking.
+    let found = match host.linked_in_bibliography(&citation_key).await {
+        Some(location) => vec![location],
+        None => host
+            .library_for(person_of(&request).as_ref())
+            .await?
+            .locate_citation_key(&citation_key)
+            .await
+            .map_err(zotero_error)?,
+    };
     let Some(first) = found.first() else {
         return Ok(Revealed::missing());
     };
     if host.links_in_browser() {
+        // The person chose where a source opens: zotero.org, or the Zotero
+        // on their own machine. Only the word is theirs; the link is built
+        // here from keys the library gave.
+        let web = (target.as_deref() == Some("web"))
+            .then(|| yaz_zotero::reveal::web_uri(first.library, &first.item_key))
+            .flatten();
         return Ok(Revealed {
             found: true,
-            open: yaz_zotero::reveal::select_uri(first),
+            open: web.or_else(|| yaz_zotero::reveal::select_uri(first)),
         });
     }
     yaz_zotero::reveal::reveal(first).map_err(zotero_error)?;
@@ -993,9 +1132,10 @@ pub async fn plugin_zotero_highlight(
     plugin_id: String,
     annotation_key: String,
     host: tauri::State<'_, PluginHost>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Option<ZoteroHighlightDto>> {
     host.authorise(&plugin_id, &Request::Zotero).await?;
-    let library = host.library().await?;
+    let library = host.library_for(person_of(&request).as_ref()).await?;
     let found = library
         .locate_annotation(&annotation_key)
         .await
@@ -1026,10 +1166,12 @@ pub async fn plugin_zotero_reveal_annotation(
     annotation_keys: Vec<String>,
     citation_key: Option<String>,
     root: Option<String>,
+    target: Option<String>,
     host: tauri::State<'_, PluginHost>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Revealed> {
     host.authorise(&plugin_id, &Request::Zotero).await?;
-    let library = host.library().await?;
+    let library = host.library_for(person_of(&request).as_ref()).await?;
     let mut found = Vec::new();
     for key in annotation_keys.iter().take(32) {
         if let Some(first) = library
@@ -1071,6 +1213,22 @@ pub async fn plugin_zotero_reveal_annotation(
         }
     }
     if host.links_in_browser() {
+        // Where the person chose to read: zotero.org shows the PDF's item,
+        // their own Zotero opens the PDF at the mark, and otherwise the
+        // project's reader where it names one.
+        let chosen_place = match target.as_deref() {
+            Some("web") => {
+                yaz_zotero::reveal::web_uri(chosen.library, &chosen.attachment_key)
+            }
+            Some("app") => yaz_zotero::reveal::open_pdf_uri(chosen),
+            _ => None,
+        };
+        if chosen_place.is_some() {
+            return Ok(Revealed {
+                found: true,
+                open: chosen_place,
+            });
+        }
         return Ok(Revealed {
             found: true,
             open: yaz_zotero::reveal::annotation_uri(
@@ -1334,10 +1492,11 @@ pub async fn plugin_set_zotero_data_dir(
     plugin_id: String,
     path: Option<String>,
     host: tauri::State<'_, PluginHost>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<ZoteroStatus> {
     host.authorise(&plugin_id, &Request::Zotero).await?;
     host.set_zotero_data_dir(path.map(Utf8PathBuf::from)).await;
-    plugin_zotero_status(plugin_id, host).await
+    plugin_zotero_status(plugin_id, host, request).await
 }
 
 /// Rescope filesystem capabilities to the project the user just opened.
@@ -1466,6 +1625,7 @@ mod tests {
                 None,
                 Default::default(),
                 Default::default(),
+                None,
             )
             .await
             .expect("citing should succeed");
@@ -1502,6 +1662,7 @@ mod tests {
                 None,
                 Default::default(),
                 Default::default(),
+                None,
             )
             .await
             .unwrap();
@@ -1513,6 +1674,7 @@ mod tests {
                 None,
                 Default::default(),
                 Default::default(),
+                None,
             )
             .await
             .unwrap();
@@ -1542,6 +1704,7 @@ mod tests {
                 Some("../../escaped.bib".to_owned()),
                 Default::default(),
                 Default::default(),
+                None,
             )
             .await
             .unwrap_err();
@@ -1562,6 +1725,7 @@ mod tests {
                 None,
                 Default::default(),
                 Default::default(),
+                None,
             )
             .await
             .unwrap_err();

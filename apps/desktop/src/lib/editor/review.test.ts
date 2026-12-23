@@ -16,6 +16,7 @@ import {
   resolveEdits,
   review,
   reviewItems,
+  commentNear,
   threads,
   unescapeNote,
 } from "./review";
@@ -261,5 +262,38 @@ describe("suggesting while typing", () => {
     expect(state.doc.toString()).toBe(
       "x \\added[id=MB]{Now }\\added[id=JH]{cat} y",
     );
+  });
+
+  it("reads a paper's \\kommentar{Name}{text} as that person's comment", () => {
+    const text =
+      "A.\n\\kommentar[23.12.2026]{Markus Boden}{Passt das?}\n\\kommentar{Friedrich S}{Ja, 50\\% sicher.}\nB.";
+    const items = reviewItems(text);
+    expect(items.map((i) => [i.kind, i.author, i.note])).toEqual([
+      ["comment", "Markus Boden", "Passt das?"],
+      ["comment", "Friedrich S", "Ja, 50% sicher."],
+    ]);
+    const all = threads(text, items);
+    expect(all).toHaveLength(1);
+    expect(all[0]!.replies).toHaveLength(1);
+    // Resolving removes both, whole.
+    expect(text.slice(items[0]!.from, items[0]!.to)).toBe(
+      "\\kommentar[23.12.2026]{Markus Boden}{Passt das?}",
+    );
+    expect(items[0]!.date).toBe("23.12.2026");
+    expect(items[1]!.date).toBeUndefined();
+    // From the line of text beside the mark: the thread, by its first mark.
+    expect(commentNear(text, items, 0, 6)).toBe(items[0]);
+    expect(commentNear(text, items, text.length, 6)).toBe(items[0]);
+    expect(commentNear("a\n\n\n\n" + text, reviewItems("a\n\n\n\n" + text), 0, 2)).toBeNull();
+  });
+
+  it("leaves a selected line break outside the highlight", () => {
+    const text = "One sentence.\nNext.";
+    const edit = commentEdit(text, 0, 14, "q", null);
+    expect(edit).toEqual({
+      from: 0,
+      to: 13,
+      insert: "\\highlight[comment={q}]{One sentence.}",
+    });
   });
 });

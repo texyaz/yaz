@@ -18,6 +18,7 @@ import {
   projectName,
   wasEdited,
   type Entry,
+  type Finalised,
   type Settings,
 } from "./journal";
 import { marks, normalise, type Mark } from "./marks";
@@ -66,7 +67,13 @@ export class Writing {
   }
 
   async updateSettings(patch: Partial<Settings>): Promise<void> {
-    await this.app.settings.set({ ...(await this.settings()), ...patch });
+    const next = { ...(await this.settings()), ...patch };
+    // Settings are kept as TOML, which has no null: a key that is unset is a
+    // key left out, and `settings()` puts the default back when reading.
+    const stored = Object.fromEntries(
+      Object.entries(next).filter(([, value]) => value !== null),
+    );
+    await this.app.settings.set(stored);
     this.changed();
   }
 
@@ -257,6 +264,93 @@ export class Writing {
     if ((await this.settings()).commitOnProof) await this.commit(verdict, mark);
   }
 
+  /**
+   * Take the `\proofed[…]{…}` marks out of a file whose every AI sentence has
+   * been checked, leaving the sentences as plain text (ADR-0043).
+   *
+   * The marks are how a sentence is checked, not part of the paper: once a
+   * file is through, they are noise in a source the author will submit. What
+   * they said is kept where it does not get in the way — a version with the
+   * marks, a journal entry per sentence, and a version without them.
+   *
+   * Answers how many marks were removed; `0` when the file was not ready.
+   */
+  async finalise(file: string | null): Promise<number> {
+    const editor = this.app.editor;
+    if (!editor) return 0;
+    let mine = (await this.paper()).filter((mark) => mark.file === file);
+    if (file && mine.some((mark) => !mark.inEditor)) {
+      await this.app.workspace.openFile(file);
+      const deadline = Date.now() + OPEN_TIMEOUT_MS;
+      for (;;) {
+        mine = (await this.paper()).filter((mark) => mark.file === file);
+        if (mine.every((mark) => mark.inEditor) || Date.now() > deadline) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    if (
+      mine.length === 0 ||
+      mine.some((mark) => !mark.inEditor || mark.kind !== "proofed")
+    ) {
+      this.app.notices.show("ai-notice-not-all-proofed");
+      return 0;
+    }
+    const name = file ?? this.app.workspace.currentFile?.() ?? "";
+    await this.commitWith(
+      `Proofed: ${name} (with marks)\n\n` +
+        `Every AI sentence in this file was checked by the author in yaz. ` +
+        `The next version removes the \\proofed marks (ADR-0043).\n`,
+    );
+
+    const entries = await this.entries();
+    const project = projectName(this.app);
+    const at = new Date().toISOString();
+    const text = editor.getText();
+    // Last first, so the offsets of the ones before stay true.
+    const ordered = [...mine].sort((a, b) => b.from - a.from);
+    for (const mark of ordered) {
+      if (text.slice(mark.from, mark.from + 8) !== "\\proofed") {
+        this.app.notices.show("ai-notice-mark-moved");
+        this.changed();
+        return 0;
+      }
+    }
+    for (const mark of ordered) {
+      editor.replaceRange(mark.from, mark.to, text.slice(mark.bodyFrom, mark.bodyTo));
+    }
+    for (const mark of mine) {
+      const ai = originalFor(entries, mark, project)?.text ?? null;
+      const entry: Finalised = {
+        kind: "finalised",
+        at,
+        project,
+        file,
+        keys: mark.keys,
+        ai,
+        final: mark.body,
+        changed: ai !== null && normalise(ai) !== normalise(mark.body),
+      };
+      await this.append(entry);
+    }
+    await this.commitWith(
+      `Finalised: ${name} (marks removed)\n\n` +
+        `${mine.length} checked AI sentences are plain text from here on. ` +
+        `Which they were is in the version before this one and in the author's journal (ADR-0043).\n`,
+    );
+    this.app.notices.show("ai-notice-finalised", { count: mine.length, file: name });
+    this.changed();
+    return mine.length;
+  }
+
+  /** What became of the AI's sentences in files that were finalised. */
+  async finalised(): Promise<Finalised[]> {
+    const project = projectName(this.app);
+    return (await this.entries()).filter(
+      (entry): entry is Finalised =>
+        entry.kind === "finalised" && entry.project === project,
+    );
+  }
+
   /** A version in the author's name, naming what they decided. */
   private async commit(
     verdict: "proofed" | "rejected",
@@ -276,6 +370,11 @@ export class Writing {
       (verdict === "proofed"
         ? "Checked against the highlighted source by the author in yaz (ADR-0037).\n"
         : "Removed by the author in yaz (ADR-0037).\n");
+    await this.commitWith(message);
+  }
+
+  /** Record a version, saying so once when the project has no repository. */
+  private async commitWith(message: string): Promise<void> {
     try {
       await this.app.vcs.commitDocument(message);
     } catch (error) {

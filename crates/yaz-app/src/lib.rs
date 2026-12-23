@@ -85,6 +85,22 @@ pub fn use_remote_zotero<R: tauri::Runtime>(
         .use_remote_zotero(endpoint);
 }
 
+pub use collab_commands::{AGENT_LOGIN_HEADER, AGENT_NAME_HEADER};
+pub use plugin_host::PERSON_ZOTERO_HEADER;
+
+/// Read the Zotero library from zotero.org with this account's key.
+///
+/// Like [`use_remote_zotero`]: called by the program's own start-up, after
+/// [`install`] and before the first command, and not itself a command.
+pub fn use_web_zotero<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    account: yaz_zotero::local_api::WebAccount,
+) {
+    use tauri::Manager as _;
+    app.state::<plugin_host::PluginHost>()
+        .use_web_zotero(account);
+}
+
 /// Hand links to Zotero and to a reader back to the page instead of opening
 /// them on this machine.
 ///
@@ -147,11 +163,13 @@ pub fn install<R: tauri::Runtime>(
             commands::read_file,
             commands::write_file,
             commands::compile_project,
+            commands::compile_is_warm,
             commands::compile_fetches_first,
             commands::existing_build,
             collab_commands::collab_status,
             collab_commands::collab_flush,
             collab_commands::collab_rescan,
+            collab_commands::collab_agent,
             commands::list_engines,
             commands::get_project_settings,
             commands::set_project_engine,
@@ -202,6 +220,10 @@ pub fn install<R: tauri::Runtime>(
             vcs_commands::vcs_changes,
             vcs_commands::vcs_diff,
             vcs_commands::vcs_restore,
+            vcs_commands::vcs_history_of,
+            vcs_commands::vcs_files_changed,
+            vcs_commands::vcs_file_at,
+            vcs_commands::vcs_restore_file,
             commands::read_project_bytes,
             commands::write_project_bytes,
             commands::read_artefact,

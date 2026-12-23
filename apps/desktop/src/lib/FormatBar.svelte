@@ -29,18 +29,8 @@
 -->
 <script lang="ts">
   import { t } from "./i18n";
-  import {
-    FONT_FAMILIES,
-    FONT_SIZES,
-    TEXT_COLOURS,
-  } from "./editor/formatting";
-  import type {
-    AppliedFormatting,
-    FontFamily,
-    FontSize,
-    InlineFormat,
-    TextColour,
-  } from "./editor/formatting";
+  import { TEXT_COLOURS } from "./editor/formatting";
+  import type { AppliedFormatting, InlineFormat, TextColour } from "./editor/formatting";
 
   interface Props {
     /** What the selection already is, so the controls can show it. */
@@ -50,16 +40,20 @@
     top: number;
     /** Turn an inline command on or off. */
     oninline: (command: InlineFormat) => void;
-    /** Set the family, or `null` to take it off. */
-    onfamily: (family: FontFamily | null) => void;
-    /** Set the size, or `null` to take it off. */
-    onsize: (size: FontSize | null) => void;
     /** Set the colour, or `null` to take it off. */
     oncolour: (colour: TextColour | null) => void;
     /** Take all the formatting off. */
     onclear: () => void;
     /** Show the selection in the PDF; no button when there is no PDF to show. */
     onpdf?: (() => void) | undefined;
+    /**
+     * Comment on the selection, for the people working on the paper.
+     *
+     * Beside the agent's button and not instead of it: one is a remark a
+     * co-author reads, the other an instruction the agent acts on, and with
+     * only the second on the bar a plain remark had nowhere to go but a menu.
+     */
+    oncomment?: (() => void) | undefined;
     /** Write a note for the agent about the selection (ADR-0042). */
     onagent?: (() => void) | undefined;
     /**
@@ -77,11 +71,10 @@
     left,
     top,
     oninline,
-    onfamily,
-    onsize,
     oncolour,
     onclear,
     onpdf,
+    oncomment,
     onagent,
     element = $bindable(),
   }: Props = $props();
@@ -138,44 +131,6 @@
       {toggle.mark}
     </button>
   {/each}
-
-  <span class="rule"></span>
-
-  <select
-    class="family"
-    title={t("format-family")}
-    aria-label={t("format-family")}
-    value={applied.family ?? ""}
-    onchange={(event) =>
-      onfamily(
-        ((event.currentTarget as HTMLSelectElement).value || null) as
-          | FontFamily
-          | null,
-      )}
-  >
-    <option value="">{t("format-family-default")}</option>
-    {#each FONT_FAMILIES as family (family)}
-      <option value={family}>{t(`format-family-${family}`)}</option>
-    {/each}
-  </select>
-
-  <select
-    class="size"
-    title={t("format-size")}
-    aria-label={t("format-size")}
-    value={applied.size ?? ""}
-    onchange={(event) =>
-      onsize(
-        ((event.currentTarget as HTMLSelectElement).value || null) as
-          | FontSize
-          | null,
-      )}
-  >
-    <option value="">{t("format-size-default")}</option>
-    {#each FONT_SIZES as size (size)}
-      <option value={size}>{t(`format-size-${size}`)}</option>
-    {/each}
-  </select>
 
   <span class="rule"></span>
 
@@ -256,6 +211,18 @@
     </button>
   {/if}
 
+  {#if oncomment}
+    <button
+      type="button"
+      class="comment"
+      title={t("review-add-comment")}
+      aria-label={t("review-add-comment")}
+      onclick={oncomment}
+    >
+      {t("format-comment-short")}
+    </button>
+  {/if}
+
   {#if onagent}
     <button
       type="button"
@@ -271,8 +238,10 @@
 
 <style>
   .bar {
-    position: absolute;
-    z-index: 5;
+    /* Fixed, not absolute: it may lie over the pane beside the text, and the
+       editor's pane would cut it off at its edge. */
+    position: fixed;
+    z-index: 50;
     display: flex;
     align-items: center;
     gap: var(--yaz-space-1);
@@ -340,17 +309,6 @@
     inline-size: 1px;
     block-size: 1.4em;
     background: var(--yaz-border);
-  }
-
-  select {
-    font: inherit;
-    font-size: 0.85em;
-    max-inline-size: 7em;
-    padding: 0 var(--yaz-space-1);
-    color: var(--yaz-text-primary);
-    background: var(--yaz-bg-primary);
-    border: 1px solid var(--yaz-border);
-    border-radius: var(--yaz-radius-sm);
   }
 
   .colour {
@@ -421,6 +379,13 @@
     font-size: var(--yaz-font-size-sm);
     font-weight: 600;
     color: var(--yaz-accent);
+  }
+
+  .comment {
+    font-size: var(--yaz-font-size-sm);
+    font-weight: 600;
+    color: var(--yaz-text-secondary);
+    white-space: nowrap;
   }
 
   .agent {

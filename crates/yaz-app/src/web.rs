@@ -89,6 +89,8 @@ struct Options {
     dist: PathBuf,
     hosts: Vec<String>,
     zotero: Option<yaz_zotero::local_api::Endpoint>,
+    /// A zotero.org account to read, from `--zotero-web-key`.
+    zotero_web: Option<yaz_zotero::local_api::WebAccount>,
     sign_in: Option<sign_in::Settings>,
     /// Whether the projects this server opens are shared sessions (ADR-0035).
     share: bool,
@@ -101,7 +103,7 @@ yaz-web — serve yaz to a browser
 
 USAGE:
     yaz-web --dist <DIR> [--listen <ADDR:PORT>] [--allow-host <NAME>]...
-            [--zotero <HOST[:PORT]>] [--share]
+            [--zotero <HOST[:PORT]> | --zotero-web-key <FILE>] [--share]
             [--oidc-issuer <URL> --oidc-client-id <ID> --public-url <URL>
              --allow <WHO>...]
     yaz-web --spaces <FILE> [--listen <ADDR:PORT>] [--allow-host <NAME>]...
@@ -120,6 +122,13 @@ OPTIONS:
                           `tailscale serve --tcp 23119 tcp://127.0.0.1:23119`
                           on the machine Zotero runs on. Without this, Zotero
                           is looked for on the machine the server runs on.
+    --zotero-web-key <FILE>
+                          Read the library as synced to zotero.org instead,
+                          with the read-only API key in FILE (made at
+                          zotero.org/settings/keys). Personal library and
+                          every group the key may read; nothing is written.
+                          For a server whose writers' Zotero is on laptops
+                          that are not always on. Wins over --zotero.
     --share               Let several people edit one project at once. Every
                           project this server opens becomes a session that
                           keeps one copy of its text files, writes them into
@@ -173,6 +182,7 @@ impl Options {
         let mut dist = None;
         let mut hosts = Vec::new();
         let mut zotero = None;
+        let mut zotero_web = None;
         let mut issuer = None;
         let mut client_id = None;
         let mut public_url = None;
@@ -199,6 +209,14 @@ impl Options {
                         yaz_zotero::local_api::Endpoint::parse(&value()?)
                             .context("--zotero takes a host and a port, e.g. laptop:23119")?,
                     );
+                }
+                "--zotero-web-key" => {
+                    let path = PathBuf::from(value()?);
+                    let text = std::fs::read_to_string(&path)
+                        .with_context(|| format!("could not read {}", path.display()))?;
+                    zotero_web = Some(yaz_zotero::local_api::WebAccount::new(&text).context(
+                        "--zotero-web-key takes a file holding the key and nothing else",
+                    )?);
                 }
                 "--share" => share = true,
                 "--oidc-issuer" => issuer = Some(value()?),
@@ -271,6 +289,7 @@ impl Options {
             dist,
             hosts,
             zotero,
+            zotero_web,
             sign_in,
             share,
             spaces,
@@ -313,6 +332,10 @@ async fn main() -> anyhow::Result<()> {
     // Links to Zotero and readers open in the person's browser: this machine
     // is the server, and opening them here would show them to nobody.
     yaz_app::open_links_in_browser(&app);
+    if let Some(account) = options.zotero_web {
+        tracing::info!("reading Zotero from zotero.org");
+        yaz_app::use_web_zotero(&app, account);
+    }
     if let Some(endpoint) = options.zotero {
         tracing::info!(%endpoint, "reading Zotero from another machine");
         yaz_app::use_remote_zotero(&app, endpoint);
@@ -623,7 +646,7 @@ async fn invoke(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (body, headers) = if is_raw(&headers) {
+    let (body, mut passed) = if is_raw(&headers) {
         (InvokeBody::Raw(body.to_vec()), arguments_in(&headers))
     } else {
         match json_arguments(&body) {
@@ -631,6 +654,23 @@ async fn invoke(
             Err(refused) => return refused,
         }
     };
+    // The person's own zotero.org key, as the door in front of this server
+    // named it (papertool's gate holds one key per person). Passed on as an
+    // invoke header, where a command reads it; an argument cannot set it.
+    // Whoever sends it can only read their own library with it.
+    if let Some(key) = headers.get(yaz_app::PERSON_ZOTERO_HEADER) {
+        passed.insert(yaz_app::PERSON_ZOTERO_HEADER, key.clone());
+    }
+    // Whose agent is writing, likewise named by the door and by nobody else.
+    for name in [
+        yaz_app::AGENT_LOGIN_HEADER,
+        yaz_app::AGENT_NAME_HEADER,
+    ] {
+        if let Some(value) = headers.get(name) {
+            passed.insert(name, value.clone());
+        }
+    }
+    let headers = passed;
 
     let request = InvokeRequest {
         cmd: command,

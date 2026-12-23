@@ -18,6 +18,8 @@
 <script lang="ts">
   import { t } from "./i18n";
   import type { CitedWork } from "./editor/bibliography";
+  import type { Detail } from "@yaz/api";
+  import Details from "./Details.svelte";
 
   interface Props {
     /** The works, unresolved first. */
@@ -30,8 +32,12 @@
     onnavigate: (at: number) => void;
     /** Explain why a key will not resolve, and offer the fix. */
     onexplain: (key: string) => void;
-    /** Describe this work in the Details tab. */
+    /** Describe this work; the answer comes back as `detail`. */
     onselect: (work: CitedWork) => void;
+    /** Show this work's item in Zotero; offered where the entry links one. */
+    onzotero?: ((key: string) => void) | undefined;
+    /** What the last clicked work is, drawn under its row. */
+    detail?: Detail | null;
     /**
      * Right-click on a work: what plugins offer to do with it (ADR-0039).
      * The tab draws no menu of its own; the shell does, at the pointer.
@@ -46,8 +52,13 @@
     onnavigate,
     onexplain,
     onselect,
+    detail = null,
+    onzotero,
     oncontext,
   }: Props = $props();
+
+  /** The row whose description is open. Clicking it again closes it. */
+  let open = $state<string | null>(null);
 
   const unresolved = $derived(works.filter((work) => work.entry === null));
 
@@ -101,9 +112,9 @@
               oncontext(work.key, event.clientX, event.clientY);
             }}
             onclick={() => {
-              // The Details tab follows the cursor whether or not the click
-              // also goes somewhere, so it is told first and unconditionally.
+              // Described whether or not the click also goes somewhere.
               onselect(work);
+              open = work.key;
               if (work.entry === null) onexplain(work.key);
               else step(work);
             }}
@@ -130,6 +141,28 @@
                 : `${(visited[work.key] ?? 0) + 1}/${work.at.length}`}
             </span>
           {/if}
+          <!-- Every source, not only one whose entry carries a Zotero link:
+               without the link the library is asked for the key. -->
+          {#if onzotero}
+            <button
+              type="button"
+              class="zotero"
+              class:unlinked={!work.entry?.linked}
+              title={t("citations-show-in-zotero")}
+              aria-label={t("citations-show-in-zotero")}
+              onclick={() => onzotero(work.key)}>Z</button
+            >
+          {/if}
+          {#if open === work.key && detail}
+            <div class="about">
+              <Details {detail} inline />
+              {#if onzotero}
+                <button type="button" class="go" onclick={() => onzotero(work.key)}>
+                  {t("citations-show-in-zotero")}
+                </button>
+              {/if}
+            </div>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -137,6 +170,46 @@
 </div>
 
 <style>
+  .zotero {
+    flex: none;
+    inline-size: 1.4em;
+    block-size: 1.4em;
+    padding: 0;
+    font: inherit;
+    font-size: var(--yaz-font-size-sm);
+    font-weight: 700;
+    color: var(--yaz-accent);
+    background: none;
+    border: 1px solid var(--yaz-border);
+    border-radius: var(--yaz-radius-sm);
+    cursor: pointer;
+  }
+
+  .zotero.unlinked {
+    color: var(--yaz-text-muted);
+  }
+
+  .go {
+    margin: 0 var(--yaz-space-4) var(--yaz-space-3);
+    padding: var(--yaz-space-1) var(--yaz-space-3);
+    font: inherit;
+    font-size: var(--yaz-font-size-sm);
+    color: var(--yaz-accent);
+    background: none;
+    border: 1px solid var(--yaz-border);
+    border-radius: var(--yaz-radius-sm);
+    cursor: pointer;
+  }
+
+  .go:hover {
+    background: var(--yaz-bg-hover);
+  }
+
+  .about {
+    flex-basis: 100%;
+    min-inline-size: 0;
+  }
+
   .citations {
     block-size: 100%;
     overflow-y: auto;
@@ -165,6 +238,7 @@
 
   li {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--yaz-space-2);
     padding-inline-end: var(--yaz-space-3);

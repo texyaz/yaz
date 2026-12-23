@@ -35,7 +35,7 @@ export const FIRST_TABS = ["ribbon-start"];
  * about the application, so it does not belong *after* Help — but it is set up
  * once and then left alone, which is not what the tabs before it are for.
  */
-export const LAST_TABS = ["menu-view", "ribbon-connections", "menu-help"];
+export const LAST_TABS = ["menu-view", "ribbon-connections", "ribbon-plugins", "menu-help"];
 
 /**
  * Sort tabs into the strip's order.

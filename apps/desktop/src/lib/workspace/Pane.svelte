@@ -370,19 +370,18 @@
     border-block-end: 1px solid var(--yaz-border);
   }
 
-  /* Only the tabs scroll.
+  /* More tabs than fit go on a second row.
 
-     The whole strip used to, which would have carried the pane's menu off the
-     right-hand end as soon as there were more tabs than fitted — a control in
-     a fixed place that is not always in it is worse than one that moves
-     honestly. Now the tabs slide under a button that does not. */
+     They used to scroll sideways under a bar, which hid the tabs at the end
+     and put a scroll bar where the content starts. The pane's menu stays in
+     its place at the end of the first row either way. */
   .tab-scroll {
     display: flex;
+    flex-wrap: wrap;
     align-items: stretch;
     gap: 1px;
     flex: 1;
     min-inline-size: 0;
-    overflow-x: auto;
   }
 
   .tab {

@@ -21,6 +21,17 @@
 //! rebinding. A forwarded Zotero is still the same Zotero, so every request
 //! names the loopback authority whatever address it is sent to.
 //!
+//! # zotero.org
+//!
+//! Zotero's web API at `api.zotero.org` serves the same envelopes as the local
+//! one, so the same client reads it: a [`WebAccount`] replaces the endpoint,
+//! the personal library is `users/<id>` instead of `users/0`, and every
+//! request carries the key. For a yaz served to a browser this is the library
+//! that does not depend on the writer's laptop being switched on. Like the
+//! endpoint, the key is a start-up option of whoever runs the server; nothing
+//! inside yaz can name it, read it or point it elsewhere. Only read requests
+//! are ever sent.
+//!
 //! # Verification status
 //!
 //! The queries here are written against Zotero's documented local API and are
@@ -108,6 +119,43 @@ impl std::fmt::Display for Endpoint {
     }
 }
 
+/// Where Zotero's web API is.
+const WEB_ROOT: &str = "https://api.zotero.org";
+
+/// A zotero.org account, read through the web API with a key.
+///
+/// The key is never printed: `Debug` leaves it out, and no error carries it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct WebAccount {
+    key: String,
+    /// The account the key belongs to, once zotero.org has said.
+    user_id: Option<u64>,
+}
+
+impl std::fmt::Debug for WebAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebAccount")
+            .field("user_id", &self.user_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WebAccount {
+    /// A key as zotero.org issues them: letters and digits only.
+    ///
+    /// `None` for anything else, so a file holding a stray line or a URL is
+    /// refused at start-up rather than sent to zotero.org as a header.
+    pub fn new(key: &str) -> Option<Self> {
+        let key = key.trim();
+        (!key.is_empty() && key.len() <= 64 && key.chars().all(|c| c.is_ascii_alphanumeric())).then(
+            || Self {
+                key: key.to_owned(),
+                user_id: None,
+            },
+        )
+    }
+}
+
 /// One library the API can serve.
 ///
 /// Zotero has no cross-library endpoint: a query names exactly one library, so
@@ -124,11 +172,22 @@ pub enum LibraryRef {
 }
 
 impl LibraryRef {
-    /// The path segment naming this library.
-    fn path(&self) -> String {
+    /// The path segment naming this library; `user` is the personal one's
+    /// (`0` on the local API, the account's id on zotero.org).
+    fn path(&self, user: u64) -> String {
         match self {
-            LibraryRef::User => "users/0".to_owned(),
+            LibraryRef::User => format!("users/{user}"),
             LibraryRef::Group(id) => format!("groups/{id}"),
+        }
+    }
+
+    /// The same library as a link names it.
+    fn located(self) -> crate::reveal::LibraryRef {
+        match self {
+            LibraryRef::User => crate::reveal::LibraryRef::User,
+            LibraryRef::Group(id) => {
+                crate::reveal::LibraryRef::Group(i64::try_from(id).unwrap_or(i64::MAX))
+            }
         }
     }
 }
@@ -141,6 +200,8 @@ pub struct LocalApi {
     endpoint: Endpoint,
     /// Every library to query. Always includes the personal one.
     libraries: Vec<LibraryRef>,
+    /// zotero.org instead of a Zotero on a machine, when set.
+    web: Option<WebAccount>,
 }
 
 /// What a probe of the local API found.
@@ -160,6 +221,8 @@ pub enum Availability {
     LocalApiDisabled,
     /// Something answered, but not in a way this understands.
     Unexpected,
+    /// zotero.org refused the key: revoked, mistyped, or without read access.
+    KeyRefused,
 }
 
 impl Availability {
@@ -170,6 +233,7 @@ impl Availability {
             Availability::NotRunning => "zotero-live-not-running",
             Availability::LocalApiDisabled => "zotero-live-api-disabled",
             Availability::Unexpected => "zotero-live-unexpected",
+            Availability::KeyRefused => "zotero-live-key-refused",
         }
     }
 }
@@ -286,19 +350,100 @@ impl LocalApi {
             http,
             endpoint,
             libraries: vec![LibraryRef::User],
+            web: None,
         }
     }
 
-    /// Root of the local API.
-    fn api_root(&self) -> String {
-        self.endpoint.api_root()
+    /// A client for a zotero.org account. Ask [`Self::sign_in`] before
+    /// anything else: until zotero.org has named the account, there is no
+    /// personal library to ask.
+    pub fn web(http: reqwest::Client, account: WebAccount) -> Self {
+        Self {
+            http,
+            endpoint: Endpoint::default(),
+            libraries: vec![LibraryRef::User],
+            web: Some(account),
+        }
     }
 
-    /// Start a request, named for loopback whatever address it goes to.
+    /// Whether this reads zotero.org rather than a Zotero on a machine.
+    pub fn is_web(&self) -> bool {
+        self.web.is_some()
+    }
+
+    /// Root of the API.
+    fn api_root(&self) -> String {
+        match self.web {
+            Some(_) => WEB_ROOT.to_owned(),
+            None => self.endpoint.api_root(),
+        }
+    }
+
+    /// The path of a library on this API.
+    fn library_path(&self, library: LibraryRef) -> String {
+        let user = self.web.as_ref().and_then(|web| web.user_id).unwrap_or(0);
+        library.path(user)
+    }
+
+    /// Start a request: to zotero.org with the key, to a Zotero on a machine
+    /// named for loopback whatever address it goes to.
     fn get(&self, url: &str) -> reqwest::RequestBuilder {
-        self.http
-            .get(url)
-            .header(reqwest::header::HOST, LOOPBACK_AUTHORITY)
+        match &self.web {
+            Some(web) => self
+                .http
+                .get(url)
+                .header("Zotero-API-Key", &web.key)
+                .header("Zotero-API-Version", "3"),
+            None => self
+                .http
+                .get(url)
+                .header(reqwest::header::HOST, LOOPBACK_AUTHORITY),
+        }
+    }
+
+    /// Ask zotero.org whose key this is. The local API needs no such step,
+    /// and answers [`Availability::Available`] at once.
+    pub async fn sign_in(&mut self) -> Availability {
+        if self.web.is_none() {
+            return self.availability().await;
+        }
+        let response = self
+            .get(&format!("{WEB_ROOT}/keys/current"))
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) if response.status().is_success() => response,
+            Ok(response)
+                if matches!(
+                    response.status(),
+                    reqwest::StatusCode::FORBIDDEN
+                        | reqwest::StatusCode::UNAUTHORIZED
+                        | reqwest::StatusCode::NOT_FOUND
+                ) =>
+            {
+                return Availability::KeyRefused;
+            }
+            Ok(_) => return Availability::Unexpected,
+            Err(error) if error.is_connect() || error.is_timeout() => {
+                return Availability::NotRunning;
+            }
+            Err(_) => return Availability::Unexpected,
+        };
+        #[derive(Deserialize)]
+        struct Key {
+            #[serde(rename = "userID")]
+            user_id: u64,
+        }
+        match response.json::<Key>().await {
+            Ok(key) => {
+                if let Some(web) = self.web.as_mut() {
+                    web.user_id = Some(key.user_id);
+                }
+                Availability::Available
+            }
+            Err(_) => Availability::Unexpected,
+        }
     }
 
     /// The libraries this will query.
@@ -312,7 +457,11 @@ impl LocalApi {
     /// degradation anyone can see: the picker simply never offers half the
     /// sources, with no error and no explanation.
     pub async fn discover_libraries(&mut self) {
-        let url = format!("{}/users/0/groups", self.api_root());
+        let url = format!(
+            "{}/{}/groups",
+            self.api_root(),
+            self.library_path(LibraryRef::User)
+        );
         let Ok(response) = self
             .get(&url)
             .query(&[("format", "json")])
@@ -353,7 +502,11 @@ impl LocalApi {
     /// is actually going to use.
     pub async fn availability(&self) -> Availability {
         let response = self
-            .get(&format!("{}/users/0/items", self.api_root()))
+            .get(&format!(
+                "{}/{}/items",
+                self.api_root(),
+                self.library_path(LibraryRef::User)
+            ))
             .query(&[("limit", "1"), ("format", "json")])
             .timeout(std::time::Duration::from_millis(1500))
             .send()
@@ -385,7 +538,7 @@ impl LocalApi {
     pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<Item>> {
         let mut all = Vec::new();
         for library in &self.libraries {
-            let url = format!("{}/{}/items", self.api_root(), library.path());
+            let url = format!("{}/{}/items", self.api_root(), self.library_path(*library));
             let response = self
                 .get(&url)
                 .query(&[
@@ -417,7 +570,11 @@ impl LocalApi {
     pub async fn find(&self, item_key: &str) -> Result<Option<Item>> {
         // A key does not say which library holds it, so this asks each.
         for library in &self.libraries {
-            let url = format!("{}/{}/items/{item_key}", self.api_root(), library.path());
+            let url = format!(
+                "{}/{}/items/{item_key}",
+                self.api_root(),
+                self.library_path(*library)
+            );
             let response = self
                 .get(&url)
                 .query(&[("format", "json")])
@@ -458,7 +615,7 @@ impl LocalApi {
             let url = format!(
                 "{}/{}/items/{key}/children",
                 self.api_root(),
-                library.path()
+                self.library_path(*library)
             );
             let response = self
                 .get(&url)
@@ -473,6 +630,152 @@ impl LocalApi {
         // An item no library admits to holding has no children; that is not an
         // error, and reporting one would surface as a failed citation.
         Ok("[]".to_owned())
+    }
+}
+
+impl LocalApi {
+    /// One item's `data`, from the first library that has it.
+    async fn item_data(&self, key: &str) -> Result<Option<(LibraryRef, serde_json::Value)>> {
+        if !is_item_key(key) {
+            return Ok(None);
+        }
+        for library in &self.libraries {
+            let url = format!(
+                "{}/{}/items/{key}",
+                self.api_root(),
+                self.library_path(*library)
+            );
+            let response = self
+                .get(&url)
+                .query(&[("format", "json")])
+                .send()
+                .await
+                .map_err(http)?;
+            if !response.status().is_success() {
+                continue;
+            }
+            let mut body: serde_json::Value = response.json().await.map_err(http)?;
+            return Ok(Some((*library, body["data"].take())));
+        }
+        Ok(None)
+    }
+
+    /// Where an annotation is: its attachment, page, library, and the citation
+    /// key of the item the PDF belongs to. Three requests where the database
+    /// copy needs one query, which is why the copy is asked first when there
+    /// is one.
+    pub async fn locate_annotation(
+        &self,
+        annotation_key: &str,
+    ) -> Result<Vec<crate::reveal::AnnotationLocation>> {
+        let Some((library, data)) = self.item_data(annotation_key).await? else {
+            return Ok(Vec::new());
+        };
+        if data["itemType"] != "annotation" {
+            return Ok(Vec::new());
+        }
+        let Some(attachment_key) = data["parentItem"].as_str().map(str::to_owned) else {
+            return Ok(Vec::new());
+        };
+        let attachment = self.item_data(&attachment_key).await?.map(|(_, data)| data);
+        let parent = match attachment
+            .as_ref()
+            .and_then(|data| data["parentItem"].as_str())
+        {
+            Some(parent) => self.item_data(parent).await?.map(|(_, data)| data),
+            None => None,
+        };
+        let text = |value: &serde_json::Value| {
+            value
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+        };
+        Ok(vec![crate::reveal::AnnotationLocation {
+            annotation_key: annotation_key.to_owned(),
+            attachment_key,
+            page: data["annotationPosition"]
+                .as_str()
+                .and_then(crate::sqlite::page_of),
+            library: library.located(),
+            citation_key: parent.as_ref().and_then(citation_key_of),
+            text: text(&data["annotationText"]),
+            comment: text(&data["annotationComment"]),
+            color: text(&data["annotationColor"]),
+            attachment_path: attachment.as_ref().and_then(attachment_path_of),
+        }])
+    }
+
+    /// Every item whose citation key is this one, personal library first.
+    ///
+    /// zotero.org has no lookup by key, so this searches every field for it
+    /// and keeps the items whose key is exactly it, in Zotero's own field or
+    /// in the `Citation Key:` line Better BibTeX writes into Extra.
+    pub async fn locate_citation_key(
+        &self,
+        citation_key: &str,
+    ) -> Result<Vec<crate::reveal::Location>> {
+        let mut found = Vec::new();
+        for library in &self.libraries {
+            let url = format!("{}/{}/items", self.api_root(), self.library_path(*library));
+            let response = self
+                .get(&url)
+                .query(&[
+                    ("q", citation_key),
+                    ("qmode", "everything"),
+                    ("limit", "25"),
+                    ("format", "json"),
+                    ("itemType", "-attachment || note || annotation"),
+                ])
+                .send()
+                .await
+                .map_err(http)?;
+            if !response.status().is_success() {
+                continue;
+            }
+            let items: Vec<serde_json::Value> = response.json().await.map_err(http)?;
+            for item in items {
+                if citation_key_of(&item["data"]).as_deref() == Some(citation_key)
+                    && let Some(key) = item["key"].as_str()
+                {
+                    found.push(crate::reveal::Location {
+                        item_key: key.to_owned(),
+                        library: library.located(),
+                    });
+                }
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Eight characters of Zotero's key alphabet; anything else never reaches a URL.
+fn is_item_key(key: &str) -> bool {
+    key.len() == 8
+        && key
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// An item's citation key: Zotero's own field, else Better BibTeX's line in Extra.
+fn citation_key_of(data: &serde_json::Value) -> Option<String> {
+    if let Some(key) = data["citationKey"].as_str().filter(|key| !key.is_empty()) {
+        return Some(key.to_owned());
+    }
+    data["extra"].as_str()?.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("Citation Key:")
+            .map(|key| key.trim().to_owned())
+            .filter(|key| !key.is_empty())
+    })
+}
+
+/// Where an attachment's file is, written the way Zotero's database writes it.
+fn attachment_path_of(data: &serde_json::Value) -> Option<String> {
+    match data["linkMode"].as_str()? {
+        "imported_file" | "imported_url" => Some(format!("storage:{}", data["filename"].as_str()?)),
+        "linked_file" => data["path"].as_str().map(str::to_owned),
+        _ => None,
     }
 }
 
@@ -646,6 +949,69 @@ fn parse_year(date: &str) -> Option<i32> {
         return None;
     }
     head.parse().ok()
+}
+
+#[cfg(test)]
+mod web_tests {
+    use super::*;
+
+    #[test]
+    fn a_key_file_holds_a_key_and_nothing_else() {
+        assert!(WebAccount::new("  P9NiFoyLeZu2bZNvvuQPDWsd\n").is_some());
+        assert!(WebAccount::new("").is_none());
+        assert!(WebAccount::new("https://evil.example/x").is_none());
+        assert!(WebAccount::new("abc def").is_none());
+    }
+
+    #[test]
+    fn the_key_is_never_printed() {
+        let account = WebAccount::new("P9NiFoyLeZu2bZNvvuQPDWsd").unwrap();
+        assert!(!format!("{account:?}").contains("P9Ni"));
+    }
+
+    #[test]
+    fn zotero_org_names_the_personal_library_by_the_account() {
+        let mut account = WebAccount::new("abc").unwrap();
+        account.user_id = Some(475425);
+        let api = LocalApi::web(reqwest::Client::new(), account);
+        assert_eq!(api.api_root(), "https://api.zotero.org");
+        assert_eq!(api.library_path(LibraryRef::User), "users/475425");
+        assert_eq!(
+            api.library_path(LibraryRef::Group(6791838)),
+            "groups/6791838"
+        );
+        let local = LocalApi::new(reqwest::Client::new());
+        assert_eq!(local.library_path(LibraryRef::User), "users/0");
+    }
+
+    #[test]
+    fn a_citation_key_is_read_from_the_field_or_from_extra() {
+        let field = serde_json::json!({"citationKey": "boden2026", "extra": ""});
+        assert_eq!(citation_key_of(&field).as_deref(), Some("boden2026"));
+        let extra =
+            serde_json::json!({"citationKey": "", "extra": "tex.x: y\nCitation Key: heyer2025\n"});
+        assert_eq!(citation_key_of(&extra).as_deref(), Some("heyer2025"));
+        assert_eq!(citation_key_of(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn only_a_zotero_key_reaches_a_url() {
+        assert!(is_item_key("XEFVP3U8"));
+        assert!(!is_item_key("../keys"));
+        assert!(!is_item_key("xefvp3u8"));
+        assert!(!is_item_key("XEFVP3U"));
+    }
+
+    #[test]
+    fn a_stored_file_is_where_the_database_would_say() {
+        let stored = serde_json::json!({"linkMode": "imported_file", "filename": "a.pdf"});
+        assert_eq!(
+            attachment_path_of(&stored).as_deref(),
+            Some("storage:a.pdf")
+        );
+        let linked = serde_json::json!({"linkMode": "linked_file", "path": "/x/a.pdf"});
+        assert_eq!(attachment_path_of(&linked).as_deref(), Some("/x/a.pdf"));
+    }
 }
 
 #[cfg(test)]

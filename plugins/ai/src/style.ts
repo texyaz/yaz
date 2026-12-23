@@ -285,4 +285,13 @@ export const WRITING_STYLE = `
   margin: var(--yaz-space-1) 0 0;
   color: var(--yaz-text-secondary);
 }
+
+.yaz-ai-done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--yaz-space-2);
+  margin-block-start: var(--yaz-space-2);
+}
+.yaz-ai-changes > summary { cursor: pointer; }
 `;

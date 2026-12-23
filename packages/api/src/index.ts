@@ -1152,7 +1152,12 @@ export interface ZoteroHighlight {
  * @since 0.1.0
  */
 export interface ZoteroStatus {
-  kind: "better-bibtex" | "local-api" | "exported-bib" | "sqlite" | "none";
+  /**
+   * `web` (since the release after 0.3.0) is the library as synced to
+   * zotero.org, read with a key: what a yaz served to a browser reads when the
+   * writer's Zotero is on a laptop.
+   */
+  kind: "better-bibtex" | "local-api" | "exported-bib" | "sqlite" | "web" | "none";
   /** Message key naming the source, for display. */
   sourceKey: string;
   /** Whether the source reflects the library as it is right now. */

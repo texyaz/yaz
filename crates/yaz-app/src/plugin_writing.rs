@@ -32,8 +32,10 @@ const MAX_ENTRY: usize = 64 * 1024;
 /// Most entries one read returns.
 const MAX_READ: usize = 2000;
 
-/// Most files one version may name.
-const MAX_FILES: usize = 16;
+/// Most files one version may name. A document edited joined is saved and
+/// recorded as all of its files, and a paper kept as one file per section has
+/// dozens.
+const MAX_FILES: usize = 256;
 
 /// Longest version message.
 const MAX_MESSAGE: usize = 4000;
@@ -143,6 +145,10 @@ fn inside(path: &str) -> Option<&Utf8Path> {
 /// a project that has no repository: creating one is the author's decision,
 /// made under Version history, not a plugin's.
 ///
+/// `author` is the person signed in, where there is one: at a server the
+/// process has no identity of its own, and a version recording that a human
+/// checked a sentence has to say which human.
+///
 /// `root` is the project the calling window has open: one host serves several
 /// windows (and, on the web server, several people), so it cannot know which
 /// project is meant. It is trusted no further than every project write: each
@@ -154,6 +160,7 @@ pub async fn plugin_vcs_commit(
     root: String,
     message: String,
     paths: Vec<String>,
+    author: Option<yaz_vcs::Author>,
     host: tauri::State<'_, PluginHost>,
 ) -> Result<Option<Commit>> {
     host.authorise(&plugin_id, &Request::Vcs).await?;
@@ -194,7 +201,7 @@ pub async fn plugin_vcs_commit(
     tokio::task::spawn_blocking(move || {
         let borrowed: Vec<&Utf8Path> = owned.iter().map(Utf8PathBuf::as_path).collect();
         yaz_vcs::backend(kind)
-            .commit_files(&root, &message, &borrowed)
+            .commit_files_as(&root, &message, &borrowed, author.as_ref())
             .map_err(|error| CommandError::new(error.message_key(), error))
     })
     .await

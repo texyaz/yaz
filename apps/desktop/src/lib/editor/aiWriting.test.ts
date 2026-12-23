@@ -180,3 +180,85 @@ describe("the journal", () => {
     expect(learned.decided).toBe(4);
   });
 });
+
+describe("finalising a file", () => {
+  /** The least of an app that `Writing.finalise` touches. */
+  function standIn(text: string) {
+    const state = { text, journal: [] as Record<string, unknown>[], versions: [] as string[] };
+    const notices: string[] = [];
+    const app = {
+      project: { root: "/papers/demo", entry: "main.tex" },
+      editor: {
+        getText: () => state.text,
+        getSelection: () => ({ from: 0, to: 0 }),
+        revealRange: () => {},
+        replaceRange: (from: number, to: number, insert: string) => {
+          state.text = state.text.slice(0, from) + insert + state.text.slice(to);
+        },
+      },
+      workspace: {
+        currentFile: () => "main.tex",
+        isJoined: () => false,
+        openFile: async () => {},
+      },
+      fs: { readText: async () => state.text },
+      journal: {
+        read: async () => [...state.journal],
+        append: async (entry: Record<string, unknown>) => void state.journal.push(entry),
+      },
+      settings: { get: async () => null, set: async () => {} },
+      notices: { show: (key: string) => void notices.push(key) },
+      zotero: { highlight: async () => null },
+      vcs: {
+        commitDocument: async (message: string) => {
+          state.versions.push(`${message.split("\n")[0]} :: ${state.text}`);
+          return null;
+        },
+      },
+    };
+    return { app, state, notices };
+  }
+
+  it("turns every proofed sentence into plain text, between two versions", async () => {
+    const { Writing } = await import("../../../../../plugins/ai/src/writing");
+    const { app, state, notices } = standIn(
+      "A. \\proofed[AAAA1111]{One \\textbf{bold {nested}} \\citep{x}.} B. \\proofed[]{Two.} C.",
+    );
+    state.journal.push({
+      kind: "inserted",
+      at: "t",
+      project: "demo",
+      keys: ["AAAA1111"],
+      text: "One bold claim \\citep{x}.",
+    });
+    const removed = await new Writing(app as never).finalise("main.tex");
+
+    expect(removed).toBe(2);
+    expect(state.text).toBe("A. One \\textbf{bold {nested}} \\citep{x}. B. Two. C.");
+    // With the marks first, without them second: the history holds both.
+    expect(state.versions.map((v) => v.split(" :: ")[0])).toEqual([
+      "Proofed: main.tex (with marks)",
+      "Finalised: main.tex (marks removed)",
+    ]);
+    expect(state.versions[0]).toContain("\\proofed[AAAA1111]");
+    expect(state.versions[1]).not.toContain("\\proofed");
+    const kept = state.journal.filter((entry) => entry["kind"] === "finalised");
+    expect(kept).toHaveLength(2);
+    expect(kept[0]).toMatchObject({
+      file: "main.tex",
+      ai: "One bold claim \\citep{x}.",
+      changed: true,
+    });
+    expect(notices).toEqual(["ai-notice-finalised"]);
+  });
+
+  it("leaves a file alone while one sentence is still unchecked", async () => {
+    const { Writing } = await import("../../../../../plugins/ai/src/writing");
+    const text = "\\proofed[AAAA1111]{One.} \\ai[BBBB2222]{Two.}";
+    const { app, state, notices } = standIn(text);
+    expect(await new Writing(app as never).finalise("main.tex")).toBe(0);
+    expect(state.text).toBe(text);
+    expect(state.versions).toEqual([]);
+    expect(notices).toEqual(["ai-notice-not-all-proofed"]);
+  });
+});
