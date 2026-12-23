@@ -21,6 +21,7 @@
 <script lang="ts">
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import Account from "./Account.svelte";
+  import type { Snippet } from "svelte";
   import { t } from "./i18n";
   import { ICONS } from "./icons";
   import type { MenuItem } from "./MenuBar.svelte";
@@ -64,6 +65,12 @@
     /** Replace the match nearest the caret, or every one. */
     onreplaceone: () => void;
     onreplaceall: () => void;
+    /** Return in the search box: go to the next match. */
+    onenter?: (() => void) | undefined;
+    /** The matches, drawn hanging under the box while there are any to show. */
+    results?: Snippet | undefined;
+    /** A click outside the box and its results. */
+    onresultsclose?: (() => void) | undefined;
     /**
      * What can be done with the project as a whole.
      *
@@ -96,6 +103,9 @@
     onreplacement,
     onreplaceone,
     onreplaceall,
+    onenter,
+    results,
+    onresultsclose,
     projectMenu,
   }: Props = $props();
 
@@ -107,6 +117,17 @@
    * markup gained a wrapper.
    */
   let field = $state<HTMLInputElement>();
+  let finder = $state<HTMLDivElement>();
+
+  // A click anywhere but the box and its results puts the results away.
+  $effect(() => {
+    if (!results) return;
+    const away = (event: PointerEvent) => {
+      if (finder && !finder.contains(event.target as Node)) onresultsclose?.();
+    };
+    window.addEventListener("pointerdown", away, true);
+    return () => window.removeEventListener("pointerdown", away, true);
+  });
 
   /** What the session's state is called, in the page's language. */
   function stateLabel(bar: CollabBar): string {
@@ -388,7 +409,7 @@
     replace row hangs below it rather than beside it — a second box on the same
     line would halve the width of both on a narrow window.
   -->
-  <div class="finder">
+  <div class="finder" bind:this={finder}>
     <label class="search">
       <span class="visually-hidden">{t("menu-edit-find")}</span>
       <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -402,6 +423,7 @@
         oninput={(event) => onsearch(event.currentTarget.value)}
         onkeydown={(event) => {
           if (event.key === "Escape") onsearch("");
+          if (event.key === "Enter") onenter?.();
         }}
       />
 
@@ -474,6 +496,12 @@
           ⇉
         </button>
       </label>
+    {/if}
+
+    {#if results}
+      <div class="results" class:below-replace={replacing}>
+        {@render results()}
+      </div>
     {/if}
   </div>
 
@@ -763,6 +791,26 @@
     display: flex;
     flex-direction: column;
     -webkit-app-region: no-drag;
+  }
+
+  /* Under the box, over the workspace: the list belongs to the search, and
+     the document keeps its panes. */
+  .results {
+    position: absolute;
+    inset-block-start: calc(100% + var(--yaz-space-1));
+    inset-inline-end: 0;
+    z-index: 14;
+    inline-size: min(34rem, 92vw);
+    max-block-size: min(60vh, 32rem);
+    overflow: auto;
+    background: var(--yaz-bg-primary);
+    border: 1px solid var(--yaz-border);
+    border-radius: var(--yaz-radius-md);
+    box-shadow: var(--yaz-shadow-overlay);
+  }
+
+  .results.below-replace {
+    inset-block-start: calc(200% + var(--yaz-space-2) * 2);
   }
 
   .replace {

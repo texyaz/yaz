@@ -69,6 +69,9 @@ pub struct ProjectFile {
     is_entry: bool,
     /// What sort of file it is, for its icon and whether it is dimmed.
     kind: FileKind,
+    /// Left out by `.gitignore` or by `hide` in `yaz.toml`: the list hides it
+    /// unless asked to show it.
+    ignored: bool,
 }
 
 /// Whether a name can be used for a file or folder inside a project.
@@ -299,6 +302,8 @@ impl FileKind {
 pub struct ProjectInfo {
     /// Every folder in the project, including the ones holding nothing.
     directories: Vec<String>,
+    /// The folders `.gitignore` or `hide` leave out, with everything in them.
+    ignored_directories: Vec<String>,
     root: String,
     entry: String,
     files: Vec<ProjectFile>,
@@ -405,6 +410,7 @@ fn scan_project(root: &Utf8Path) -> ProjectInfo {
 
     files.sort();
     directories.sort();
+    let left_out = left_out(root, &files, &directories);
 
     // Entry heuristic, deliberately dumb for now: main.tex, else the first .tex.
     // Phase 4 replaces this with the \documentclass scan in yaz-latex, which can
@@ -419,16 +425,90 @@ fn scan_project(root: &Utf8Path) -> ProjectInfo {
     ProjectInfo {
         root: root.to_string(),
         entry: entry.clone(),
+        ignored_directories: directories
+            .iter()
+            .filter(|path| !left_out.kept.contains(path.as_str()))
+            .cloned()
+            .collect(),
         directories,
         files: files
             .into_iter()
             .map(|relative_path| ProjectFile {
                 is_entry: relative_path == entry,
                 kind: FileKind::of(&relative_path),
+                ignored: left_out.any && !left_out.kept.contains(relative_path.as_str()),
                 relative_path,
             })
             .collect(),
     }
+}
+
+/// What the file list leaves out unless asked: the paths that remain once
+/// `.gitignore` (in every folder, with `.git/info/exclude`) and `hide` in
+/// `yaz.toml` have had their say.
+struct LeftOut {
+    /// Whether anything says to leave anything out at all.
+    any: bool,
+    /// Every path, file or folder, that stays.
+    kept: std::collections::HashSet<String>,
+}
+
+fn left_out(root: &Utf8Path, files: &[String], directories: &[String]) -> LeftOut {
+    let hide = ProjectSettings::load(root)
+        .map(|settings| settings.hide)
+        .unwrap_or_default();
+    let ignores = files
+        .iter()
+        .any(|path| path == ".gitignore" || path.ends_with("/.gitignore"))
+        || root.join(".git/info/exclude").is_file();
+    let mut kept = std::collections::HashSet::new();
+    if !ignores && hide.is_empty() {
+        // Nothing to ask, so not a second walk of the folder.
+        kept.extend(files.iter().cloned());
+        kept.extend(directories.iter().cloned());
+        return LeftOut { any: false, kept };
+    }
+
+    // `hide` is in `.gitignore`'s own syntax, anchored at the project.
+    let mut builder = ignore::gitignore::GitignoreBuilder::new(root.as_std_path());
+    for line in &hide {
+        if let Err(error) = builder.add_line(None, line) {
+            tracing::warn!(%line, %error, "a `hide` pattern in yaz.toml is not one");
+        }
+    }
+    let hidden = builder
+        .build()
+        .unwrap_or_else(|_| ignore::gitignore::Gitignore::empty());
+
+    let walk = ignore::WalkBuilder::new(root.as_std_path())
+        .standard_filters(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        // A folder that is not a repository yet still means its `.gitignore`.
+        .require_git(false)
+        .max_depth(Some(8))
+        .filter_entry(move |entry| {
+            let name = entry.file_name().to_string_lossy();
+            if name == ".git" || name == "node_modules" {
+                return false;
+            }
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            !hidden
+                .matched_path_or_any_parents(entry.path(), is_dir)
+                .is_ignore()
+        })
+        .build();
+    for entry in walk.filter_map(std::result::Result::ok) {
+        let Ok(path) = Utf8PathBuf::from_path_buf(entry.into_path()) else {
+            continue;
+        };
+        if let Ok(relative) = path.strip_prefix(root)
+            && !relative.as_str().is_empty()
+        {
+            kept.insert(relative.as_str().replace('\\', "/"));
+        }
+    }
+    LeftOut { any: true, kept }
 }
 
 /// Create a project directory, its folders, and a document that compiles.
@@ -453,8 +533,22 @@ fn scan_project(root: &Utf8Path) -> ProjectInfo {
 /// which teaches nobody anything and is the first thing they delete.
 ///
 /// [ADR-0006]: https://github.com/texyaz/yaz/blob/main/docs/adr/0006-plugin-runtime-and-capabilities.md
+///
+/// # Numbered folders
+///
+/// With `layout` `"numbered"` a document that is not slides is laid out in the
+/// same numbered folders in every project ([`NUMBERED_FOLDERS`]): somebody with
+/// ten papers finds the tables of each in `30_tables`, and the top of the
+/// folder holds only what is compiled. The gaps of ten leave room for a folder
+/// nobody planned without renumbering the others. Slides keep the plain layout;
+/// a talk has no tables, appendices or submission package to sort.
 #[tauri::command]
-pub fn create_project(parent: String, name: String, kind: String) -> Result<ProjectInfo> {
+pub fn create_project(
+    parent: String,
+    name: String,
+    kind: String,
+    layout: Option<String>,
+) -> Result<ProjectInfo> {
     check_name(&name)?;
 
     let parent = canonical_root(Utf8Path::new(&parent))?;
@@ -464,19 +558,98 @@ pub fn create_project(parent: String, name: String, kind: String) -> Result<Proj
     }
 
     let class = DocumentKind::parse(&kind)?;
+    let numbered = match layout.as_deref() {
+        None | Some("plain") => false,
+        Some("numbered") => class != DocumentKind::Beamer,
+        Some(other) => return Err(CommandError::new("error-project-unknown-layout", other)),
+    };
 
-    for folder in ["images", "build"] {
+    let write = |relative: &str, text: &str| -> Result<()> {
+        let path = root.join(relative);
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)
+                .map_err(|error| CommandError::new("error-fs-io", format!("{folder}: {error}")))?;
+        }
+        std::fs::write(&path, text)
+            .map_err(|error| CommandError::new("error-fs-io", format!("{path}: {error}")))
+    };
+
+    let folders: &[&str] = if numbered {
+        &NUMBERED_FOLDERS
+    } else {
+        &["images", "build"]
+    };
+    for folder in folders {
         let path = root.join(folder);
         std::fs::create_dir_all(&path)
             .map_err(|error| CommandError::new("error-fs-io", format!("{path}: {error}")))?;
     }
 
-    let main = root.join("main.tex");
-    std::fs::write(&main, class.document(&name))
-        .map_err(|error| CommandError::new("error-fs-io", format!("{main}: {error}")))?;
+    if numbered {
+        for (relative, text) in class.numbered(&name) {
+            write(relative, &text)?;
+        }
+    } else {
+        write("main.tex", &class.document(&name))?;
+    }
 
     open_project(root.to_string())
 }
+
+/// The folders of a numbered project, in the order they are listed.
+///
+/// What goes where: `00_meta` title, authors, abstract, highlights and letters;
+/// `10_sections` the text; `20_figures` pictures and the files that draw them;
+/// `30_tables` tables; `40_data` data and the scripts that read it;
+/// `50_literature` the bibliography and source checks; `60_style` classes,
+/// styles, the preamble and macros; `90_submission` what goes to a journal.
+const NUMBERED_FOLDERS: [&str; 9] = [
+    "00_meta",
+    "10_sections",
+    "20_figures",
+    "30_tables",
+    "40_data",
+    "50_literature",
+    "60_style",
+    "90_submission",
+    "build",
+];
+
+/// What a numbered project needs so a class or `.bst` in `60_style` is found.
+///
+/// `latexmk` reads this from the folder it runs in, which is the project.
+const NUMBERED_LATEXMKRC: &str =
+    "# Classes, styles and packages kept in 60_style are found from here.
+ensure_path('TEXINPUTS', './60_style//');
+ensure_path('BSTINPUTS', './60_style//');
+";
+
+/// The packages a paper uses in its first hour, for a numbered project.
+const NUMBERED_PREAMBLE: &str = r#"\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+% Pictures brought into the document are kept here.
+\graphicspath{{20_figures/}}
+"#;
+
+/// Build output and LaTeX's working files, for a numbered project.
+const NUMBERED_GITIGNORE: &str = "build/
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.bbl
+*.blg
+*.bcf
+*.run.xml
+";
 
 /// The kinds of document the wizard offers.
 ///
@@ -596,6 +769,65 @@ impl DocumentKind {
         }
     }
 
+    /// The files of a numbered project of this kind, titled after the folder.
+    ///
+    /// `main.tex` only puts the pieces together, so it reads as the paper's
+    /// table of contents and is the one file at the top worth opening.
+    fn numbered(self, title: &str) -> Vec<(&'static str, String)> {
+        let class = self.class();
+        let chapters = matches!(self, Self::Report | Self::Book);
+        let mut main = format!(
+            "\\documentclass[a4paper,11pt]{{{class}}}\n\n\\input{{60_style/preamble}}\n\\input{{00_meta/metadata}}\n\n\\begin{{document}}\n\n\\maketitle\n"
+        );
+        if self == Self::Article {
+            main.push_str("\\input{00_meta/abstract}\n");
+        }
+        if chapters {
+            main.push_str("\\tableofcontents\n");
+        }
+        main.push_str(
+            "\n\\input{10_sections/01_introduction}\n\n% \\bibliographystyle{plain}\n% \\bibliography{50_literature/literature}\n\n\\end{document}\n",
+        );
+        let introduction = if chapters {
+            "\\chapter{Introduction}\n\\label{ch:introduction}\n\nReplace this with the first thing you have to say.\n"
+        } else {
+            "\\section{Introduction}\n\\label{sec:introduction}\n\nReplace this with the first thing you have to say.\n"
+        };
+        let mut files = vec![
+            ("main.tex", main),
+            ("latexmkrc", NUMBERED_LATEXMKRC.to_owned()),
+            (".gitignore", NUMBERED_GITIGNORE.to_owned()),
+            ("60_style/preamble.tex", NUMBERED_PREAMBLE.to_owned()),
+            (
+                "00_meta/metadata.tex",
+                format!("\\title{{{}}}\n\\author{{}}\n\\date{{\\today}}\n", escape_tex(title)),
+            ),
+            ("10_sections/01_introduction.tex", introduction.to_owned()),
+            (
+                "50_literature/literature.bib",
+                "% The bibliography. Uncomment \\bibliography in main.tex once it holds an entry.\n".to_owned(),
+            ),
+        ];
+        if self == Self::Article {
+            files.push((
+                "00_meta/abstract.tex",
+                "\\begin{abstract}\nWhat the paper found, in a paragraph.\n\\end{abstract}\n"
+                    .to_owned(),
+            ));
+        }
+        files
+    }
+
+    /// The name of the LaTeX class this kind is.
+    fn class(self) -> &'static str {
+        match self {
+            Self::Article => "article",
+            Self::Report => "report",
+            Self::Book => "book",
+            Self::Beamer => "beamer",
+        }
+    }
+
     /// The document this kind starts from, titled after the folder.
     fn document(self, title: &str) -> String {
         let skeleton = match self {
@@ -603,14 +835,8 @@ impl DocumentKind {
             Self::Report | Self::Book => REPORT,
             Self::Beamer => BEAMER,
         };
-        let class = match self {
-            Self::Article => "article",
-            Self::Report => "report",
-            Self::Book => "book",
-            Self::Beamer => "beamer",
-        };
         skeleton
-            .replace("CLASS", class)
+            .replace("CLASS", self.class())
             .replace("TITLE", &escape_tex(title))
     }
 }
@@ -653,9 +879,13 @@ pub fn read_file(root: String, relative_path: String) -> Result<String> {
 /// handing it to an unscoped reader — would put the boundary in the wrong
 /// process (ADR-0006).
 #[tauri::command]
-pub fn read_project_bytes(root: String, relative_path: String) -> Result<Vec<u8>> {
+///
+/// The bytes cross as bytes: a raw IPC response on the desktop, a binary body
+/// over the web, never a JSON array of numbers four times their size.
+pub fn read_project_bytes(root: String, relative_path: String) -> Result<tauri::ipc::Response> {
     let path = resolve_in_root(Utf8Path::new(&root), &relative_path)?;
     std::fs::read(&path)
+        .map(tauri::ipc::Response::new)
         .map_err(|error| CommandError::new("error-fs-io", format!("{path}: {error}")))
 }
 
@@ -667,9 +897,51 @@ pub fn read_project_bytes(root: String, relative_path: String) -> Result<Vec<u8>
 /// ([ADR-0006]).
 ///
 /// [ADR-0006]: https://github.com/texyaz/yaz/blob/main/docs/adr/0006-plugin-runtime-and-capabilities.md
+///
+/// The contents are the request's raw body and the two paths are headers,
+/// `yaz-root` and `yaz-path`, each percent-encoded: bytes cross as bytes, on
+/// the desktop's IPC and over the web alike, rather than as a JSON array of
+/// numbers four times their size. Larger than [`UPLOAD_LIMIT`] is refused.
 #[tauri::command]
-pub fn write_project_bytes(root: String, relative_path: String, contents: Vec<u8>) -> Result<()> {
-    let path = resolve_in_root(Utf8Path::new(&root), &relative_path)?;
+pub fn write_project_bytes(request: tauri::ipc::Request<'_>) -> Result<()> {
+    let root = header_argument(&request, "yaz-root")?;
+    let relative_path = header_argument(&request, "yaz-path")?;
+    let tauri::ipc::InvokeBody::Raw(contents) = request.body() else {
+        return Err(CommandError::new(
+            "error-fs-io",
+            "write_project_bytes takes the file as a raw body",
+        ));
+    };
+    write_bytes_in_root(&root, &relative_path, contents)
+}
+
+/// The most one file written as bytes may hold: an upload, a pasted picture.
+pub(crate) const UPLOAD_LIMIT: usize = 50 * 1024 * 1024;
+
+/// A percent-encoded argument carried in a request header.
+pub(crate) fn header_argument(request: &tauri::ipc::Request<'_>, name: &str) -> Result<String> {
+    let value = request
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| CommandError::new("error-fs-io", format!("missing header {name}")))?;
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|error| CommandError::new("error-fs-io", format!("{name}: {error}")))
+}
+
+/// Write bytes to a project-relative path, creating its folders; the path is
+/// resolved inside the root first, so `..` and a link out of it are refused.
+pub(crate) fn write_bytes_in_root(root: &str, relative_path: &str, contents: &[u8]) -> Result<()> {
+    if contents.len() > UPLOAD_LIMIT {
+        return Err(yaz_core::Error::TooLarge {
+            path: Utf8PathBuf::from(relative_path),
+            limit: UPLOAD_LIMIT as u64,
+        }
+        .into());
+    }
+    let path = resolve_in_root(Utf8Path::new(root), relative_path)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| CommandError::new("error-fs-io", format!("{parent}: {error}")))?;
@@ -707,6 +979,41 @@ pub fn compile_project(
     Ok(result)
 }
 
+/// The folders this process has compiled since it started.
+///
+/// The first compile in a process is the slow one: the engine loads its format
+/// and the support files before it reads a line of the document (about twenty
+/// seconds for a journal paper with Tectonic, two for every compile after).
+static COMPILED: std::sync::Mutex<Vec<Utf8PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether this process has compiled the project already, so a compile now
+/// would be a quick one. The page compiles once in the background when it
+/// opens a project for which this says no, so that the compile somebody asks
+/// for is not the one that pays for loading the engine.
+#[tauri::command]
+pub fn compile_is_warm(root: String) -> Result<bool> {
+    let root = canonical_root(Utf8Path::new(&root))?;
+    Ok(COMPILED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&root))
+}
+
+/// Whether the next compile first fetches the TeX files it needs, as the
+/// first one on a machine with Tectonic does. The page says so while it runs,
+/// and only then: on every later compile it would be untrue.
+#[tauri::command]
+pub fn compile_fetches_first() -> bool {
+    #[cfg(feature = "tectonic-engine")]
+    {
+        !yaz_compile::tectonic_engine::support_files_fetched()
+    }
+    #[cfg(not(feature = "tectonic-engine"))]
+    {
+        false
+    }
+}
+
 /// [`compile_project`] without the Tauri state, for the assistant's `compile`
 /// tool and for a test that brings its own engine.
 ///
@@ -719,6 +1026,14 @@ pub(crate) fn compile(
 ) -> Result<CompileResult> {
     let root = canonical_root(Utf8Path::new(&root))?;
     let _folder = locks.lock(&root)?;
+    {
+        let mut compiled = COMPILED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !compiled.contains(&root) {
+            compiled.push(root.clone());
+        }
+    }
     let info = open_project(root.to_string())?;
 
     if info.entry.is_empty() {
@@ -980,6 +1295,7 @@ pub fn get_project_settings(root: String) -> Result<ProjectSettingsDto> {
             .images
             .unwrap_or_else(yaz_core::project::default_images)
             .to_string(),
+        document: settings.document,
     })
 }
 
@@ -1033,9 +1349,13 @@ fn remember_project(root: &Utf8Path) {
 #[tauri::command]
 pub fn set_project_workspace(root: String, workspace: String) -> Result<()> {
     let root = canonical_root(Utf8Path::new(&root))?;
-    let mut settings = ProjectSettings::load(&root)?;
-    settings.workspace = Some(workspace);
-    settings.save(&root)?;
+    // Nothing to store: the file is left as its author wrote it. Writing sets
+    // the whole of `yaz.toml` anew, and a page that merely opened a project
+    // left it reformatted and the folder with a change nobody made.
+    if ProjectSettings::load(&root).is_ok_and(|held| held.workspace.as_deref() == Some(&workspace)) {
+        return Ok(());
+    }
+    ProjectSettings::update(&root, |settings| settings.workspace = Some(workspace))?;
     Ok(())
 }
 
@@ -1065,9 +1385,9 @@ pub fn set_project_images(root: String, images: String) -> Result<()> {
     // rather than at the moment somebody pastes a picture.
     resolve_in_root(&root, trimmed)?;
 
-    let mut settings = ProjectSettings::load(&root)?;
-    settings.images = Some(Utf8PathBuf::from(trimmed));
-    settings.save(&root)?;
+    ProjectSettings::update(&root, |settings| {
+        settings.images = Some(Utf8PathBuf::from(trimmed))
+    })?;
     Ok(())
 }
 
@@ -1083,9 +1403,7 @@ pub fn set_project_engine(root: String, engine_id: String) -> Result<()> {
         )
     })?;
 
-    let mut settings = ProjectSettings::load(&root)?;
-    settings.engine = Some(choice);
-    settings.save(&root)?;
+    ProjectSettings::update(&root, |settings| settings.engine = Some(choice))?;
     Ok(())
 }
 
@@ -1099,11 +1417,57 @@ pub struct ProjectSettingsDto {
     workspace: Option<String>,
     /// Where pictures brought into the document are kept, already defaulted.
     images: String,
+    /// `[document]`: what the document is, for when its LaTeX does not say.
+    document: Option<yaz_core::project::DocumentMetadata>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_gitignore_and_hide_leave_out_is_marked_not_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        for (path, text) in [
+            ("main.tex", "x"),
+            ("main.aux", "x"),
+            ("main.spl", "x"),
+            ("build/main.pdf", "x"),
+            ("sub/x.tex", "x"),
+            ("sub/y.tex", "x"),
+            (".gitignore", "*.aux\nbuild/\n"),
+            ("sub/.gitignore", "x.tex\n"),
+            ("yaz.toml", "hide = [\"*.spl\"]\n"),
+        ] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+        }
+        let info = scan_project(&root);
+        let ignored: Vec<&str> = info
+            .files
+            .iter()
+            .filter(|file| file.ignored)
+            .map(|file| file.relative_path.as_str())
+            .collect();
+        assert_eq!(
+            ignored,
+            ["build/main.pdf", "main.aux", "main.spl", "sub/x.tex"]
+        );
+        assert_eq!(info.ignored_directories, ["build"]);
+        // Still listed: a switch shows them.
+        assert_eq!(info.files.len(), 9);
+    }
+
+    #[test]
+    fn a_folder_without_ignore_rules_has_nothing_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        std::fs::write(root.join("main.aux"), "x").unwrap();
+        let info = scan_project(&root);
+        assert!(info.files.iter().all(|file| !file.ignored));
+    }
 
     /// A project directory with one file in it, and its canonical root.
     fn a_project() -> (tempfile::TempDir, String) {
@@ -1297,8 +1661,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let parent = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf-8");
 
-        let info = create_project(parent.to_string(), "Thesis".to_owned(), "report".to_owned())
-            .expect("create");
+        let info = create_project(
+            parent.to_string(),
+            "Thesis".to_owned(),
+            "report".to_owned(),
+            None,
+        )
+        .expect("create");
 
         assert!(info.directories.contains(&"images".to_owned()));
         assert!(info.directories.contains(&"build".to_owned()));
@@ -1316,7 +1685,7 @@ mod tests {
             ("book", "{book}", "\\chapter{Introduction}"),
             ("beamer", "{beamer}", "\\begin{frame}"),
         ] {
-            let info = create_project(parent.to_string(), kind.to_owned(), kind.to_owned())
+            let info = create_project(parent.to_string(), kind.to_owned(), kind.to_owned(), None)
                 .expect("create");
             let text = read_file(info.root, "main.tex".to_owned()).expect("read");
 
@@ -1338,11 +1707,70 @@ mod tests {
             parent.to_string(),
             "Kosten & Nutzen".to_owned(),
             "article".to_owned(),
+            None,
         )
         .expect("create");
         let text = read_file(info.root, "main.tex".to_owned()).expect("read");
 
         assert!(text.contains("\\title{Kosten \\& Nutzen}"), "{text}");
+    }
+
+    #[test]
+    fn a_numbered_project_sorts_its_files_into_the_same_folders_every_time() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let parent = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf-8");
+
+        let info = create_project(
+            parent.to_string(),
+            "Kosten & Nutzen".to_owned(),
+            "article".to_owned(),
+            Some("numbered".to_owned()),
+        )
+        .expect("create");
+
+        for folder in NUMBERED_FOLDERS {
+            assert!(info.directories.contains(&folder.to_owned()), "{folder}");
+        }
+        assert!(!info.directories.contains(&"images".to_owned()));
+        let main = read_file(info.root.clone(), "main.tex".to_owned()).expect("read");
+        assert!(
+            main.contains("\\documentclass[a4paper,11pt]{article}"),
+            "{main}"
+        );
+        assert!(
+            main.contains("\\input{10_sections/01_introduction}"),
+            "{main}"
+        );
+        assert!(main.contains("\\input{00_meta/abstract}"), "{main}");
+        let meta = read_file(info.root.clone(), "00_meta/metadata.tex".to_owned()).expect("read");
+        assert!(meta.contains("\\title{Kosten \\& Nutzen}"), "{meta}");
+        let rc = read_file(info.root, "latexmkrc".to_owned()).expect("read");
+        assert!(rc.contains("./60_style//"), "{rc}");
+    }
+
+    #[test]
+    fn slides_keep_the_plain_layout_and_an_unknown_layout_is_refused() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let parent = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf-8");
+
+        let info = create_project(
+            parent.to_string(),
+            "Talk".to_owned(),
+            "beamer".to_owned(),
+            Some("numbered".to_owned()),
+        )
+        .expect("create");
+        assert!(info.directories.contains(&"images".to_owned()));
+        assert!(!info.directories.contains(&"10_sections".to_owned()));
+
+        let error = create_project(
+            parent.to_string(),
+            "Other".to_owned(),
+            "article".to_owned(),
+            Some("tidy".to_owned()),
+        )
+        .expect_err("must refuse");
+        assert_eq!(error.message_key(), "error-project-unknown-layout");
     }
 
     #[test]
@@ -1355,6 +1783,7 @@ mod tests {
             parent.to_string(),
             "Thesis".to_owned(),
             "article".to_owned(),
+            None,
         )
         .expect_err("must refuse");
         assert_eq!(error.message_key(), "error-fs-exists");
@@ -1462,9 +1891,10 @@ impl StartupClock {
 
 /// Read a produced artefact as bytes, for handing the PDF to pdf.js.
 #[tauri::command]
-pub fn read_artefact(path: String) -> Result<Vec<u8>> {
+pub fn read_artefact(path: String) -> Result<tauri::ipc::Response> {
     let path = Utf8PathBuf::from(path);
     std::fs::read(&path)
+        .map(tauri::ipc::Response::new)
         .map_err(|error| CommandError::new("error-fs-io", format!("{path}: {error}")))
 }
 
@@ -1524,6 +1954,51 @@ pub fn locate_in_source(
         in_project: relative.is_some(),
         line: found.line,
     }))
+}
+
+/// Where a line of a project file was set in the PDF: forward search.
+///
+/// The engine records paths in its own form — absolute, relative to where it
+/// ran, sometimes with `./` — so an input counts as the file when it names the
+/// same place once both are made absolute against the project.
+#[tauri::command]
+pub fn locate_in_pdf(
+    root: String,
+    synctex_path: String,
+    path: String,
+    line: u32,
+) -> Result<Option<yaz_compile::synctex::Spot>> {
+    let Ok(database) = yaz_compile::synctex::SyncTex::load(&Utf8PathBuf::from(synctex_path)) else {
+        return Ok(None);
+    };
+    let root = Utf8PathBuf::from(root);
+    let wanted = normalise(&root.join(&path));
+    Ok(database.locate_in_pdf(
+        |input| {
+            let absolute = if input.is_absolute() {
+                input.to_owned()
+            } else {
+                root.join(input)
+            };
+            normalise(&absolute) == wanted
+        },
+        line,
+    ))
+}
+
+/// A path with `.` and `..` folded away, without touching the disk.
+fn normalise(path: &camino::Utf8Path) -> Utf8PathBuf {
+    let mut out = Utf8PathBuf::new();
+    for part in path.components() {
+        match part {
+            camino::Utf8Component::CurDir => {}
+            camino::Utf8Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_str()),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

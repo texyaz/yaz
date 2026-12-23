@@ -20,7 +20,7 @@ default = []
 # and OpenSSL on Linux), which on Windows means vcpkg. ADR-0014 makes a
 # dependency without a native aarch64 path a blocker, so this stays gated until
 # CI proves aarch64-pc-windows-msvc and aarch64-unknown-linux-gnu both build.
-tectonic-engine = ["dep:tectonic"]
+tectonic-engine = ["dep:tectonic", "dep:tectonic_bridge_core"]
 
 # Embeds Typst. Unlike Tectonic this is pure Rust with no system C libraries, so
 # it needs no vcpkg and builds on every target without ceremony — but it is a
@@ -43,6 +43,8 @@ tokio.workspace = true
 walkdir.workspace = true
 
 tectonic = { version = "0.17", optional = true }
+# Only for the security stance Tectonic is opened with; the version tectonic 0.17 uses.
+tectonic_bridge_core = { version = "0.5", optional = true }
 
 typst = { version = "0.15", optional = true }
 typst-pdf = { version = "0.15", optional = true }

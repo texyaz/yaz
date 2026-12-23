@@ -18,16 +18,67 @@
   interface Props {
     /** The buffer contents. */
     doc: string;
+    /**
+     * The document's other files, in the order LaTeX reads them, with the
+     * open one among them.
+     *
+     * A paper kept as one file per section has a `main.tex` of nothing but
+     * `\input` lines, and an outline of the open file alone then says the
+     * paper has no headings. The outline is the document's, so it reads the
+     * document. Left out when the buffer already is the whole document.
+     */
+    files?: { path: string; text: string }[] | undefined;
     /** Which file this is, shown when there is nothing to outline. */
     file: string | null;
     /** Caret position, used to mark where the reader is. */
     cursor: number;
-    onnavigate: (heading: Heading) => void;
+    /** Go to a heading; `inFile` is set when it is not in the open file. */
+    onnavigate: (heading: Heading, inFile?: string) => void;
   }
 
-  let { doc, file, cursor, onnavigate }: Props = $props();
+  let { doc, file, cursor, files, onnavigate }: Props = $props();
 
-  const found = $derived(headings(doc));
+  /** A heading, where it really is, and where it stands in the whole. */
+  interface Placed {
+    /** The heading as numbered: its offsets count through every file. */
+    heading: Heading;
+    /** The same heading with offsets in its own file. */
+    own: Heading;
+    /** Its file, or `null` for the open buffer. */
+    file: string | null;
+  }
+
+  const placed = $derived.by((): Placed[] => {
+    const parts =
+      files && files.some((each) => each.path === file)
+        ? files.map((each) =>
+            each.path === file
+              ? { file: null, text: doc }
+              : { file: each.path as string | null, text: each.text },
+          )
+        : [{ file: null as string | null, text: doc }];
+    const out: Placed[] = [];
+    let base = 0;
+    for (const part of parts) {
+      for (const own of headings(part.text)) {
+        out.push({
+          own,
+          file: part.file,
+          heading: {
+            ...own,
+            from: own.from + base,
+            to: own.to + base,
+            titleFrom: own.titleFrom + base,
+            titleTo: own.titleTo + base,
+          },
+        });
+      }
+      base += part.text.length + 1;
+    }
+    return out;
+  });
+
+  const found = $derived(placed.map((each) => each.heading));
 
   /**
    * The number LaTeX would print in front of each heading.
@@ -51,8 +102,8 @@
    */
   const current = $derived.by(() => {
     let index = -1;
-    found.forEach((heading, at) => {
-      if (heading.from <= cursor) index = at;
+    placed.forEach((each, at) => {
+      if (each.file === null && each.own.from <= cursor) index = at;
     });
     return index;
   });
@@ -72,7 +123,8 @@
             class="heading"
             class:current={index === current}
             style:padding-inline-start="calc(var(--yaz-space-2) + {heading.level} * 0.75rem)"
-            onclick={() => onnavigate(heading)}
+            onclick={() =>
+              onnavigate(placed[index]!.own, placed[index]!.file ?? undefined)}
           >
             <span class="text" class:starred={heading.starred}>
               {#if numbers.get(heading.from)}<span class="number"

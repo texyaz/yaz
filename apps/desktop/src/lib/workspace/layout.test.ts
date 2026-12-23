@@ -18,6 +18,7 @@ import {
   leaf,
   leaves,
   moveTab,
+  openBeside,
   openTab,
   openTabs,
   serialise,
@@ -48,7 +49,16 @@ describe("layout", () => {
     expect(leaves(layout)).toHaveLength(3);
     // The file list is a tab like the others and opens where a file list
     // belongs, rather than being a region of the window with rules of its own.
-    expect(openTabs(layout)).toEqual(["files", "editor", "pdf"]);
+    expect(openTabs(layout)).toEqual([
+      "files",
+      "tasks",
+      "review",
+      "citations",
+      "com.yaz.ai:writing",
+      "editor",
+      "pdf",
+    ]);
+    expect(leaves(layout)[0]!.active).toBe("files");
   });
 
   it("collapses a split when a pane loses its last tab", () => {
@@ -165,7 +175,7 @@ describe("layout", () => {
       "[]",
     ]) {
       const restored = deserialise(bad as string | null);
-      expect(openTabs(restored)).toEqual(["files", "editor", "pdf"]);
+      expect(openTabs(restored)).toEqual(openTabs(defaultLayout()));
     }
   });
 
@@ -224,5 +234,49 @@ describe("layout", () => {
     const total = after.sizes.reduce((sum, size) => sum + size, 0);
     expect(total).toBeCloseTo(1, 5);
     expect(after.sizes).toHaveLength(2);
+  });
+});
+
+describe("openBeside", () => {
+  it("puts a tab that is not open in a new pane beside the one named", () => {
+    const tree: Node = {
+      kind: "split",
+      direction: "row",
+      children: [leaf(["files"]), leaf(["editor"])],
+      sizes: [0.4, 0.6],
+    };
+    const next = openBeside(tree, "pdf", "editor");
+    expect(leaves(next).map((pane) => pane.tabs)).toEqual([
+      ["files"],
+      ["editor"],
+      ["pdf"],
+    ]);
+    expect(leaves(next)[2]?.active).toBe("pdf");
+  });
+
+  it("only focuses a tab that is open already", () => {
+    const tree = sideBySide();
+    expect(leaves(openBeside(tree, "pdf", "editor"))).toHaveLength(2);
+  });
+
+  it("opens it as any tab when the other is not open", () => {
+    const next = openBeside(leaf(["files"]), "pdf", "editor");
+    expect(openTabs(next)).toEqual(["files", "pdf"]);
+  });
+
+  it("drops the tabs there no longer are from a stored layout", () => {
+    const stored = serialise({
+      kind: "split",
+      id: "s",
+      direction: "row",
+      sizes: [0.3, 0.7],
+      children: [leaf(["outline", "search", "details"], "search"), leaf(["search"])],
+    } as never);
+    const restored = deserialise(stored);
+    expect(openTabs(restored)).toEqual(["outline"]);
+    // A plugin's view is not known yet when a layout is read, and stays.
+    expect(openTabs(deserialise(serialise(leaf(["com.x:view"]))))).toEqual(["com.x:view"]);
+    // Nothing left is the standard arrangement, never an empty window.
+    expect(openTabs(deserialise(serialise(leaf(["details"])))).length).toBeGreaterThan(0);
   });
 });

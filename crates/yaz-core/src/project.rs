@@ -337,6 +337,18 @@ pub struct ProjectSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_control: Option<String>,
 
+    /// Who records versions of this project, when it is not yaz: a tool that
+    /// commits and pushes the repository itself, such as `"paper"`. yaz then
+    /// reads the history and never commits, so that a shared repository has
+    /// one way in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits: Option<String>,
+
+    /// What the file list leaves out besides what `.gitignore` does, in its
+    /// syntax: `["*.spl", "data/"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hide: Vec<String>,
+
     /// The pane arrangement, as the frontend serialises it.
     ///
     /// Stored opaquely on purpose. The layout tree is a interface concern —
@@ -363,6 +375,37 @@ pub struct ProjectSettings {
     /// that it round trips.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub plugins: std::collections::BTreeMap<String, toml::Value>,
+
+    /// What the document is, for when its LaTeX does not say: a fallback
+    /// another program (a team's paper service) may keep current without
+    /// rewriting anybody's `\title`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<DocumentMetadata>,
+
+    /// Every other top-level key, kept as it was.
+    ///
+    /// `yaz.toml` is hand-editable and other tools write into it. A save that
+    /// dropped what this version does not know would destroy their data the
+    /// first time somebody moved a pane.
+    #[serde(flatten)]
+    pub other: std::collections::BTreeMap<String, toml::Value>,
+}
+
+/// `[document]` in `yaz.toml`: title, authors, date and language.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentMetadata {
+    /// The title, as plain text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The authors, in order, as plain names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
+    /// The date, as it is to be printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// The language, as babel names it (`english`, `ngerman`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 impl ProjectSettings {
@@ -379,14 +422,34 @@ impl ProjectSettings {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let text = std::fs::read_to_string(&path).map_err(|source| crate::Error::Io {
-            path: path.clone(),
-            source,
-        })?;
-        toml::from_str(&text).map_err(|error| crate::Error::Io {
-            path: path.clone(),
-            source: std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()),
-        })
+        let read = || {
+            std::fs::read_to_string(&path).map_err(|source| crate::Error::Io {
+                path: path.clone(),
+                source,
+            })
+        };
+        let parse = |text: &str| -> crate::Result<Self> {
+            toml::from_str(text).map_err(|error| crate::Error::Io {
+                path: path.clone(),
+                source: std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()),
+            })
+        };
+        // Another program may be writing it this very moment by truncating
+        // and refilling it (the papertool does): an empty file or one that
+        // does not parse is then a file caught half-written, not the
+        // project's settings. Read once more a moment later rather than take
+        // it — an empty read taken as "no settings" and saved back with one
+        // key changed is every other key lost.
+        let text = read()?;
+        if text.trim().is_empty() || toml::from_str::<toml::Value>(&text).is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let again = read()?;
+            if again.trim().is_empty() && path.metadata().is_ok_and(|meta| meta.len() == 0) {
+                return Ok(Self::default());
+            }
+            return parse(&again);
+        }
+        parse(&text)
     }
 
     /// Write the settings back to the project root.
@@ -396,13 +459,68 @@ impl ProjectSettings {
             path: path.clone(),
             source: std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()),
         })?;
-        std::fs::write(&path, text).map_err(|source| crate::Error::Io { path, source })
+        // Beside it and then renamed over it, so a reader never sees half a
+        // file, and two writers never interleave into one. `yaz.toml` has
+        // other writers than yaz (the papertool writes `[document]`), and a
+        // torn write is a file nobody can open the project with.
+        let partial = root.join(format!(
+            ".{}.{}.partial",
+            Self::FILE_NAME,
+            std::process::id()
+        ));
+        let io = |source| crate::Error::Io {
+            path: path.clone(),
+            source,
+        };
+        std::fs::write(&partial, text).map_err(io)?;
+        std::fs::rename(&partial, &path).map_err(|source| {
+            let _ = std::fs::remove_file(&partial);
+            io(source)
+        })
+    }
+
+    /// Read, change and write back, with no other change of this process in
+    /// between: two commands that each load, change one key and save would
+    /// otherwise lose one of the two.
+    pub fn update<T>(
+        root: &camino::Utf8Path,
+        change: impl FnOnce(&mut Self) -> T,
+    ) -> crate::Result<T> {
+        static WRITING: Mutex<()> = Mutex::new(());
+        let _held = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut settings = Self::load(root)?;
+        let answer = change(&mut settings);
+        settings.save(root)?;
+        Ok(answer)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_and_unknown_keys_survive_a_save() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = camino::Utf8Path::from_path(dir.path()).expect("utf-8");
+        std::fs::write(
+            root.join(ProjectSettings::FILE_NAME),
+            "entry = \"main.tex\"\nsomething = 3\n\n[document]\ntitle = \"T\"\nauthors = [\"A B\", \"C D\"]\nlanguage = \"english\"\n\n[paper]\nid = \"x\"\n",
+        )
+        .expect("write");
+        let mut settings = ProjectSettings::load(root).expect("load");
+        assert_eq!(
+            settings.document.as_ref().map(|d| d.authors.clone()),
+            Some(vec!["A B".to_owned(), "C D".to_owned()])
+        );
+        settings.workspace = Some("{}".to_owned());
+        settings.save(root).expect("save");
+        let again = ProjectSettings::load(root).expect("load again");
+        assert_eq!(again.document, settings.document);
+        assert_eq!(again.other.get("something"), Some(&toml::Value::Integer(3)));
+        assert!(again.other.get("paper").is_some_and(toml::Value::is_table));
+        assert_eq!(again.workspace.as_deref(), Some("{}"));
+    }
 
     #[test]
     fn engine_ids_round_trip() {
@@ -434,11 +552,15 @@ mod tests {
             document_locale: Some("de-DE".to_owned()),
             images: Some(Utf8PathBuf::from("figures")),
             version_control: Some("git".to_owned()),
+            commits: None,
+            hide: Vec::new(),
             workspace: Some(r#"{"kind":"leaf","tabs":["editor"]}"#.to_owned()),
             // What a plugin stores about this project — the Todoist project a
             // paper is linked to, say. Empty here because the round trip is
             // what is being checked, and it is checked on its own below.
             plugins: std::collections::BTreeMap::new(),
+            document: None,
+            other: std::collections::BTreeMap::new(),
         };
         let text = toml::to_string_pretty(&settings).expect("serialises");
         // The flat form is what makes the file pleasant to hand-edit.

@@ -356,6 +356,51 @@ pub fn entry_for_item(bib: &str, item_key: &str) -> Option<String> {
     None
 }
 
+/// The Zotero item an entry is linked to by a `zotero://select/…` link, and
+/// the group it is in (`None` for the personal library).
+///
+/// The link can be anywhere in the entry, and is usually in a `zotero` field
+/// of its own, which BibTeX ignores and so never prints:
+///
+/// ```bibtex
+/// zotero = {zotero://select/groups/6791838/items/TRGSVY62},
+/// ```
+///
+/// This is what makes the way from a citation to Zotero exact: the key in the
+/// text can be anything the author typed, and no search by key, DOI or title
+/// can then pick the wrong copy of a work in the wrong library.
+pub fn linked_item(bib: &str, citation_key: &str) -> Option<(Option<i64>, String)> {
+    for chunk in bib.split('@').skip(1) {
+        let Some((_, after_brace)) = chunk.split_once('{') else {
+            continue;
+        };
+        if after_brace.split(',').next().unwrap_or("").trim() != citation_key {
+            continue;
+        }
+        // The entry ends where the next one starts; `split('@')` already
+        // stopped there.
+        let at = chunk.find("zotero://select/")?;
+        let rest = &chunk[at + "zotero://select/".len()..];
+        let (group, rest) = if let Some(rest) = rest.strip_prefix("groups/") {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let rest = rest[digits.len()..].strip_prefix('/')?;
+            (Some(digits.parse().ok()?), rest)
+        } else {
+            // `zotero://select/items/KEY`, as this module wrote it before,
+            // does not say which library: the search decides then, rather
+            // than a guess that the key is the personal library's.
+            (None, rest.strip_prefix("library/")?)
+        };
+        let item: String = rest
+            .strip_prefix("items/")?
+            .chars()
+            .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            .collect();
+        return (item.len() == 8).then_some((group, item));
+    }
+    None
+}
+
 /// Every Zotero item a `.bib` records, with the key its entry carries.
 ///
 /// What a refresh walks. An entry with no item recorded is one this did not
@@ -442,6 +487,25 @@ pub fn existing_keys(bib: &str) -> HashSet<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_entry_says_which_item_and_which_library_it_is() {
+        let bib = "@article{eriksson2025gap,\n  title = {A gap},\n  zotero = {zotero://select/groups/6791838/items/TRGSVY62},\n}\n\n@book{kuckartz2024,\n  note = {zotero://select/library/items/RN6HZ5ZB}\n}\n@misc{plain,\n  title = {No link}\n}\n";
+        assert_eq!(
+            linked_item(bib, "eriksson2025gap"),
+            Some((Some(6791838), "TRGSVY62".to_owned()))
+        );
+        assert_eq!(
+            linked_item(bib, "kuckartz2024"),
+            Some((None, "RN6HZ5ZB".to_owned()))
+        );
+        // An entry without a link does not borrow the next one's.
+        assert_eq!(linked_item(bib, "plain"), None);
+        // An old link that names no library is left to the search.
+        let old = "@book{x,\n  note = {zotero://select/items/RN6HZ5ZB}\n}\n";
+        assert_eq!(linked_item(old, "x"), None);
+        assert_eq!(linked_item(bib, "missing"), None);
+    }
+
     use super::*;
 
     fn item(creators: &[&str], year: Option<i32>, title: &str) -> Item {

@@ -424,6 +424,22 @@ impl Actor {
                     &wire::encode(&HostMessage::Compiled { succeeded, at }),
                 );
             }
+            Command::Announce(HostEvent::Agent {
+                name,
+                login,
+                path,
+                working,
+            }) => {
+                self.broadcast_raw(
+                    None,
+                    &wire::encode(&HostMessage::Agent {
+                        name,
+                        login,
+                        path,
+                        working,
+                    }),
+                );
+            }
         }
     }
 

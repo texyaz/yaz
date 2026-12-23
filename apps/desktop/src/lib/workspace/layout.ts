@@ -84,10 +84,25 @@ export function defaultLayout(): Node {
   return {
     kind: "split",
     direction: "row",
-    children: [leaf(["files"]), leaf(["editor"]), leaf(["pdf"])],
-    sizes: [0.18, 0.41, 0.41],
+    children: [leaf([...SIDE_TABS]), leaf(["editor"]), leaf(["pdf"])],
+    sizes: [0.22, 0.39, 0.39],
   };
 }
+
+/**
+ * What the side pane opens with: the files, and beside them the tabs of
+ * working on a paper together, so that somebody opening a project for the
+ * first time sees that they exist. The last is the AI plugin's view, named
+ * here by the id any plugin view gets (like one in a stored layout, it shows
+ * under that id until the plugin has loaded).
+ */
+export const SIDE_TABS: readonly TabId[] = [
+  "files",
+  "tasks",
+  "review",
+  "citations",
+  "com.yaz.ai:writing",
+];
 
 /** Every leaf in the tree, in visual order. */
 export function leaves(node: Node): Leaf[] {
@@ -168,6 +183,29 @@ export function openTab(node: Node, tab: TabId, targetPane?: string): Node {
       : pane,
   );
   return placed ?? leaf([tab]);
+}
+
+/**
+ * Show a tab beside another: focus it where it is, or, where it is not open,
+ * in a new pane to the right of the pane holding `beside`. A PDF opened from
+ * the file list belongs next to the text, not behind it as a tab of its pane.
+ * With `beside` not open either, it is an ordinary {@link openTab}.
+ */
+export function openBeside(node: Node, tab: TabId, beside: TabId): Node {
+  if (isOpen(node, tab)) return focusTab(node, tab);
+  if (!isOpen(node, beside)) return openTab(node, tab);
+  return (
+    mapNode(node, (pane) =>
+      pane.tabs.includes(beside)
+        ? {
+            kind: "split",
+            direction: "row",
+            children: [pane, leaf([tab])],
+            sizes: [0.5, 0.5],
+          }
+        : pane,
+    ) ?? leaf([tab])
+  );
 }
 
 /** Resize the split that owns `paneId`, at the boundary after `index`. */
@@ -266,7 +304,7 @@ export function deserialise(text: string | null | undefined): Node {
     // Stamped: the tree is under `layout`, and it is current.
     if (isStamped(parsed)) {
       return isNode(parsed.layout)
-        ? withFreshIds(parsed.layout)
+        ? withoutRetired(withFreshIds(parsed.layout))
         : defaultLayout();
     }
 
@@ -275,10 +313,31 @@ export function deserialise(text: string | null | undefined): Node {
     // would take the file list away from all of them at once and leave it
     // findable only by somebody who thought to look under View.
     if (!isNode(parsed)) return defaultLayout();
-    return withFilesRestored(withFreshIds(parsed));
+    return withoutRetired(withFilesRestored(withFreshIds(parsed)));
   } catch {
     return defaultLayout();
   }
+}
+
+/**
+ * Tabs there used to be, which a stored layout may still name.
+ *
+ * Named and not "whatever nothing draws": a plugin's view registers after the
+ * layout is read, so an id nobody knows yet is usually a tab that is about to
+ * exist. These two are known never to come back — the search results are
+ * under the search box and a thing's details open where it was clicked — and
+ * left in a layout each would be a blank pane under its raw id.
+ */
+const RETIRED_TABS: TabId[] = ["search", "details"];
+
+/** A layout without the retired tabs, or the default when nothing is left. */
+function withoutRetired(node: Node): Node {
+  let current: Node | null = node;
+  for (const tab of RETIRED_TABS) {
+    if (current === null) break;
+    if (isOpen(current, tab)) current = closeTab(current, tab);
+  }
+  return current ?? defaultLayout();
 }
 
 /** Whether a parsed value carries a version stamp. */

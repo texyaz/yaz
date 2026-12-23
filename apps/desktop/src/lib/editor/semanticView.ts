@@ -62,6 +62,11 @@ export interface BibEntry {
   label: string;
   /** What to show on hover: the title, and whatever else is worth knowing. */
   detail: string;
+  /**
+   * Whether the entry names its Zotero item (a `zotero://select/…` link in
+   * one of its fields), so the way to the source is exact and needs no search.
+   */
+  linked?: boolean;
 }
 
 /**

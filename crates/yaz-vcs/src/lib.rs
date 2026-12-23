@@ -144,6 +144,22 @@ pub struct Status {
     pub dirty: bool,
     /// The most recent version, when there is one.
     pub head: Option<Commit>,
+    /// The branch the project is on, when the backend has branches and the
+    /// project is on one.
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+/// Whom a version is recorded in the name of, when not the backend's own
+/// identity: the person signed in at a server, whose sandbox has none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Author {
+    /// The name, as a person writes it.
+    pub name: String,
+    /// The e-mail address; empty where the sign-in has none.
+    #[serde(default)]
+    pub email: String,
 }
 
 /// A project's history.
@@ -169,8 +185,76 @@ pub trait VersionControl: Send + Sync {
     /// on save: a save with no edits should not manufacture an empty version.
     fn commit(&self, root: &Utf8Path, message: &str) -> Result<Option<Commit>>;
 
+    /// Record a version of these files only, leaving every other change in
+    /// the working tree as it was.
+    ///
+    /// For a version that marks one event — a sentence proofed — rather than
+    /// "everything since last time": sweeping unrelated work in would put it
+    /// under a message that does not describe it. Paths are relative to
+    /// `root`; the caller has checked they stay inside it. `None` when none of
+    /// them changed.
+    fn commit_files(
+        &self,
+        root: &Utf8Path,
+        message: &str,
+        paths: &[&Utf8Path],
+    ) -> Result<Option<Commit>> {
+        let _ = (root, message, paths);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
+
+    /// [`commit_files`](Self::commit_files), in somebody's name. With no
+    /// author it is the backend's own identity, as there.
+    fn commit_files_as(
+        &self,
+        root: &Utf8Path,
+        message: &str,
+        paths: &[&Utf8Path],
+        author: Option<&Author>,
+    ) -> Result<Option<Commit>> {
+        let _ = author;
+        self.commit_files(root, message, paths)
+    }
+
+    /// How one file differs from the last recorded version, as a unified
+    /// diff. A new file is all added lines.
+    fn diff(&self, root: &Utf8Path, path: &Utf8Path) -> Result<String> {
+        let _ = (root, path);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
+
     /// Recorded versions, most recent first.
     fn history(&self, root: &Utf8Path, limit: usize) -> Result<Vec<Commit>>;
+
+    /// The recorded versions that changed one file, most recent first.
+    fn history_of(&self, root: &Utf8Path, path: &Utf8Path, limit: usize) -> Result<Vec<Commit>> {
+        let _ = (root, path, limit);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
+
+    /// The files a version changed against the one before it.
+    fn files_changed(&self, root: &Utf8Path, commit: &str) -> Result<Vec<FileChange>> {
+        let _ = (root, commit);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
+
+    /// One file's text as a version recorded it. `None` when the version has
+    /// no such file, or the file is not text or is too large to show.
+    fn file_at(&self, root: &Utf8Path, commit: &str, path: &Utf8Path) -> Result<Option<String>> {
+        let _ = (root, commit, path);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
+
+    /// Put one file back to how a version recorded it, leaving every other
+    /// file alone.
+    ///
+    /// Unlike [`restore`](Self::restore) this does not refuse a working tree
+    /// with changes in *other* files: they are not touched. It refuses when
+    /// this file itself has changes that no version holds.
+    fn restore_file(&self, root: &Utf8Path, commit: &str, path: &Utf8Path) -> Result<()> {
+        let _ = (root, commit, path);
+        Err(Error::NotImplemented { backend: self.id() })
+    }
 
     /// Put the project back to a recorded version.
     ///

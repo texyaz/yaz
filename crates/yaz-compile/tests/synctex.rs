@@ -132,3 +132,39 @@ fn has_nothing_to_say_about_an_empty_database() {
     let parsed = SyncTex::parse("SyncTeX Version:1\nContent:\n").expect("it parses");
     assert_eq!(parsed.locate(1, 0.0, 0.0), None);
 }
+
+/// Where a line was set, by forward search.
+fn spot_of(line: u32) -> Option<yaz_compile::synctex::Spot> {
+    fixture().locate_in_pdf(|path| path.as_str().ends_with("probe.tex"), line)
+}
+
+#[test]
+fn forward_search_finds_the_page_and_the_line_of_type() {
+    let first = spot_of(5).expect("line 5 was set");
+    assert_eq!(first.page, 1);
+    // Inverse search from where it says lands back on the same line.
+    assert_eq!(
+        line_at(1, first.x + 2.0, first.y + first.height / 2.0),
+        Some(5)
+    );
+
+    let later = spot_of(8).expect("line 8 was set");
+    assert_eq!(later.page, 1);
+    assert!(later.y > first.y + 100.0, "two inches further down");
+
+    assert_eq!(spot_of(10).map(|spot| spot.page), Some(2));
+}
+
+#[test]
+fn forward_search_from_a_line_that_set_nothing_takes_the_next() {
+    // Line 7 is blank; line 8 is the next to set anything.
+    assert_eq!(
+        spot_of(7).map(|spot| spot.page),
+        spot_of(8).map(|spot| spot.page)
+    );
+    assert!(
+        fixture()
+            .locate_in_pdf(|path| path.as_str().ends_with("other.tex"), 5)
+            .is_none()
+    );
+}

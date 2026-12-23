@@ -17,6 +17,9 @@ app-tagline = Aus Ideen und Quellen werden Aufsätze.
 
 error-fs-not-found = { $path } wurde nicht gefunden.
 error-mcp-listen = Der Agenten-Server konnte nicht starten: { $detail }
+error-mcp-no-project = Erst ein Paper öffnen, damit die KI weiß, an welchem sie arbeitet.
+error-mcp-not-running = Die KI-Verbindung läuft nicht.
+error-mcp-client-config = Die Verbindungsdatei für die KI konnte nicht geschrieben werden: { $detail }
 error-plugin-manifest = In diesem Ordner liegt eine manifest.json, die nicht als Plugin gelesen werden konnte.
 error-plugin-repository = Dieses Plugin nennt ein Repository, mit dem yaz nichts anfangen kann: { $detail }
 error-plugin-update-check = Das Repository des Plugins war nicht erreichbar: { $detail }
@@ -24,12 +27,15 @@ error-fs-outside-root = { $path } liegt außerhalb von { $root }, worauf dieser 
 error-fs-undecodable = { $path } ließ sich nicht als Text lesen. Möglicherweise ist es eine Binärdatei oder verwendet eine nicht unterstützte Kodierung.
 error-fs-conflicting-write = { $path } wurde außerhalb von yaz geändert, seit Sie es geöffnet haben. Jetzt zu speichern würde diese Änderungen verwerfen.
 error-fs-io = Beim Lesen oder Schreiben von { $path } ist etwas schiefgegangen.
+error-fs-too-large = Zu groß, um es in einem Stück zu packen: { $detail }
+error-no-dialog = Hier gibt es keinen Speichern-Dialog für { $detail }.
 
 ## Übersetzung des Dokuments
 
 compile-run = Übersetzen
 compile-running = Wird übersetzt…
 compile-running-note = Wird übersetzt… Beim ersten Übersetzen auf einem Rechner werden die benötigten TeX-Dateien geladen, das kann einige Minuten dauern.
+compile-running-seconds = Wird übersetzt… { $seconds } s
 compile-succeeded = In { $seconds } s übersetzt.
 compile-failed = Übersetzung fehlgeschlagen.
 compile-diagnostics-count = { $count } Fehler
@@ -85,6 +91,7 @@ zotero-source-better-bibtex = Zotero: über Better BibTeX verbunden
 zotero-source-local-api = Zotero: verbunden
 zotero-source-exported-bib = Zotero: offline — es wird eine exportierte .bib gelesen
 zotero-source-sqlite = Zotero: offline — die Bibliotheksdatenbank wird gelesen
+zotero-source-web = Zotero: über zotero.org verbunden – Stand der letzten Synchronisierung
 zotero-source-none = Zotero: nicht verfügbar
 zotero-keys-generated = Die Zitationsschlüssel stammen von yaz, weil Better BibTeX nicht verfügbar ist. Sie können von denen Ihrer Mitautorinnen und Mitautoren abweichen.
 
@@ -103,6 +110,7 @@ capability-clipboard-description = Die Zwischenablage lesen und ändern.
 capability-notifications-description = Systembenachrichtigungen anzeigen.
 capability-shell-open-description = Links und Dateien mit Ihren anderen Anwendungen öffnen.
 capability-credential-description = Eine Anmeldung für diesen Dienst im Schlüsselbund des Systems ablegen.
+capability-vcs-description = Versionen der genannten Dateien in der Versionsverwaltung des Projekts speichern, in deinem Namen.
 
 ## Plugin-Verwaltung
 
@@ -131,8 +139,10 @@ editor-loading = Wird geöffnet…
 ## PDF
 
 pdf-empty = Übersetzen Sie das Dokument, um es hier zu sehen.
+pdf-zoom-reset = Zurück zur Seitenbreite (Strg+0)
 pdf-showing = { $file } wird angezeigt – nicht das übersetzte Dokument
 pdf-stale = Vor Ihren letzten Änderungen erstellt – übersetzen Sie neu, um es zu aktualisieren.
+pdf-download = PDF herunterladen
 
 ## Einstellungen
 
@@ -168,6 +178,11 @@ zotero-command-cite = Aus Zotero zitieren
 zotero-command-cite-description = Ihre Zotero-Bibliothek durchsuchen und eine Zitation einfügen.
 zotero-command-quote = Markierte Stelle zitieren
 zotero-command-quote-description = Eine in Zotero markierte Stelle samt Zitation einfügen.
+zotero-citation-show = In Zotero zeigen
+zotero-command-reveal = Quelle in Zotero zeigen
+zotero-command-reveal-description = Die Quelle der Zitation unter dem Cursor in Zotero auswählen, oder das PDF an der Markierung öffnen, wenn der Satz mit \ai[…] oder \proofed[…] markiert ist.
+zotero-command-reveal-highlight = Markierung in Zotero zeigen
+zotero-command-reveal-highlight-description = Das PDF in Zotero an der Markierung öffnen, auf der der Satz unter dem Cursor beruht – für Sätze mit \ai[…] oder \proofed[…].
 zotero-command-reconnect = Erneut mit Zotero verbinden
 zotero-command-reconnect-description = Erneut nach einem laufenden Zotero suchen und sonst auf die Bibliothek auf der Festplatte zurückfallen.
 
@@ -188,6 +203,15 @@ zotero-notice-unavailable = Unter { $detail } wurde keine Zotero-Bibliothek gefu
 zotero-notice-no-annotations = In dieser Quelle haben Sie nichts markiert.
 zotero-notice-no-quotable-annotations = Diese Quelle enthält Markierungen, aber keine davon ist zitierbarer Text.
 zotero-notice-generated-key = { $key } eingefügt. Dieser Schlüssel stammt von yaz und kann von dem Ihrer Mitautorinnen und Mitautoren abweichen.
+zotero-notice-no-citation-here = Setze den Cursor auf eine Zitation, um sie in Zotero zu zeigen.
+zotero-notice-sentence-cites-nothing = Dieser Satz zitiert keine Quelle und nennt keine Markierung, daher gibt es dazu nichts in Zotero.
+zotero-notice-citation-not-in-library = Kein Eintrag in deiner Zotero-Bibliothek hat den Zitierschlüssel { $key }.
+zotero-notice-highlight-not-in-library = Die Markierung { $key } ist (noch) nicht in deiner Zotero-Bibliothek. Ist sie neu, hat die Kopie auf diesem Rechner sie vielleicht noch nicht.
+zotero-notice-no-highlight-here = Der Cursor steht in keinem Satz mit \ai[…] oder \proofed[…], daher gibt es keine Markierung zu zeigen.
+zotero-tool-search-library = Die Zotero-Bibliothek der Autorin oder des Autors nach Titel, Person oder Jahr durchsuchen. Liefert Eintrags- und Zitierschlüssel jeder Quelle.
+zotero-tool-list-highlights = Die Markierungen einer Quelle (per Eintragsschlüssel) auflisten: Schlüssel, Textstelle, Kommentar und Seite jeder Markierung, und ob eine KI sie gesetzt hat.
+zotero-tool-add-to-bibliography = Eine Quelle in die .bib-Datei des Papers aufnehmen, falls sie fehlt, und den Zitierschlüssel für \cite zurückgeben. Braucht die Schreiberlaubnis.
+zotero-notice-reveal-failed = Zotero konnte bei dieser Quelle nicht geöffnet werden.
 
 ## Zotero — Arten von Markierungen
 
@@ -211,6 +235,7 @@ zotero-error-unsupported-schema = Diese Zotero-Bibliothek stammt von einem neuer
 zotero-error-unsupported-journal = Diese Zotero-Bibliothek legt die letzten Änderungen getrennt ab; yaz hätte nur einen veralteten Stand gelesen.
 zotero-error-not-running = Zotero läuft nicht.
 zotero-error-cannot-launch = Zotero konnte nicht gestartet werden. Möglicherweise ist es nicht dort installiert, wo yaz gesucht hat.
+zotero-error-cannot-open = Zotero konnte nicht bei diesem Eintrag geöffnet werden. Auf diesem Computer öffnet nichts zotero://-Links.
 zotero-error-unexpected-response = Zotero hat auf eine Weise geantwortet, die yaz nicht versteht.
 zotero-error-http = Zotero war nicht erreichbar.
 zotero-error-database = Ihre Zotero-Bibliothek ließ sich nicht lesen.
@@ -224,6 +249,7 @@ zotero-live-not-running = Zotero läuft nicht
 zotero-live-api-disabled = Zotero läuft, aber seine lokale Schnittstelle ist ausgeschaltet
 zotero-live-api-disabled-help = Schalten Sie in Zoteros erweiterten Einstellungen „Anderen Anwendungen auf diesem Computer erlauben, mit Zotero zu kommunizieren“ ein, um die Bibliothek live zu lesen.
 zotero-live-unexpected = Zotero hat unerwartet geantwortet
+zotero-live-key-refused = zotero.org hat den API-Schlüssel abgelehnt
 zotero-demoted = Die Live-Verbindung ist ausgefallen; die Bibliothek wird aus einer Kopie auf der Festplatte gelesen.
 
 ## Menüleiste
@@ -285,6 +311,7 @@ settings-engine-no-project = Öffnen Sie ein Projekt, um seine Engine zu wählen
 connections-unknown = Noch nicht verbunden
 connections-connect-zotero = Mit Zotero verbinden
 connections-reconnect-zotero = Erneut mit Zotero verbinden
+connections-zotero-connected = Zotero verbunden
 menu-tools-connections = Verbindungen
 menu-edit-settings = Einstellungen…
 
@@ -341,6 +368,46 @@ vcs-error-not-implemented = Diese Versionsverwaltung ist noch nicht gebaut.
 vcs-error-tool = Die Versionsverwaltung hat ein Problem gemeldet.
 vcs-error-io = Eine Datei ließ sich nicht lesen oder schreiben.
 vcs-error-unknown-backend = Unbekannte Versionsverwaltung.
+vcs-error-message = Eine Version braucht eine Nachricht, und keine sehr lange.
+vcs-error-paths = Eine Version kann nur Dateien innerhalb des Projekts nennen.
+vcs-show-history = Versionsverlauf
+vcs-refresh = Aktualisieren
+vcs-version-count = Versionen: { $count }
+vcs-own-repository = Der Git-Verlauf des Projekts. yaz liest ihn und fügt nur dann eine Version hinzu, wenn Sie hier eine speichern.
+vcs-kept-by = Versionen dieses Projekts werden in { $who } gespeichert. yaz zeigt sie an und speichert selbst keine.
+vcs-changes = Geänderte Dateien ({ $count })
+vcs-no-changes = Seit der letzten Version hat sich nichts geändert.
+vcs-versions = Versionen
+vcs-show-diff = Änderungen zeigen
+vcs-open-file = Öffnen
+vcs-own-repository-short = Git-Repository
+history-today = Heute
+history-yesterday = Gestern
+history-file = Datei
+history-comparing = { $a } verglichen mit { $b }
+history-changes = { $added } hinzugefügt, { $removed } entfernt in dieser Version
+history-restore-file = Diese Datei wiederherstellen
+history-restore-project = Ganzes Projekt wiederherstellen
+history-back = Zurück zum Text
+history-loading = Version wird gelesen…
+history-unreadable = Diese Datei lässt sich nicht als Text zeigen.
+history-all-files = Alle Dateien
+history-this-file = Diese Datei
+history-compare-hint = Klick auf eine Version zeigt, was sie geändert hat. Umschalt-Klick auf eine zweite vergleicht beide.
+history-file-restored = { $file } ist wieder wie in dieser Version. Speichere eine Version, um das zu behalten.
+history-open-beside = Versionen neben dem Text zeigen
+vcs-diff-failed = Die Änderungen konnten nicht gelesen werden.
+vcs-diff-empty = Keine Änderungen am Text (eine Änderung der Rechte oder eine Binärdatei).
+vcs-commit-as = Gespeichert als { $name } { $email }
+vcs-commit-as-machine = Gespeichert mit der Git-Identität dieses Rechners
+vcs-choose-texts = Texte
+vcs-choose-all = Alle
+vcs-choose-none = Keine
+vcs-commit-cancel = Abbrechen
+vcs-commit-save = Speichern ({ $count })
+vcs-error-kept-elsewhere = Versionen dieses Projekts werden anderswo gespeichert, nicht in yaz.
+error-no-project = Öffne zuerst ein Projekt.
+error-journal-entry = Dieser Eintrag ist zu groß, um ihn zu merken.
 workspace-tab-history = Verlauf
 
 ## Formatierte Ansicht und Gliederung
@@ -391,6 +458,9 @@ files-unpin = Dateiliste einklappen lassen
 ## Vom PDF zurück in den Quelltext
 
 synctex-outside-project = Das stammt aus { $path } und liegt außerhalb dieses Projekts.
+synctex-compile-first = Erst kompilieren: ohne PDF gibt es nichts zu zeigen.
+synctex-pdf-not-own = Erst hier kompilieren: Dieses PDF stammt nicht von yaz, deshalb lässt sich eine Stelle darin nicht zur Quelle zurückverfolgen.
+synctex-not-in-pdf = Diese Stelle kommt im PDF nicht vor (etwa ein Kommentar oder die Präambel).
 
 ## Erscheinungsbild
 
@@ -463,6 +533,7 @@ format-heading-1 = Überschrift 1
 format-heading-2 = Überschrift 2
 format-heading-3 = Überschrift 3
 format-clear = Formatierung entfernen
+format-show-in-pdf = Im PDF zeigen
 format-bar = Formatierung
 format-family = Schrift
 format-family-default = Schrift des Dokuments
@@ -613,6 +684,98 @@ ribbon-start = Start
 ribbon-connections = Verbindungen
 connections-zotero-group = Zotero
 connections-obsidian-group = Obsidian
+connections-ai-group = KI
+connections-set-up = Verbindung einrichten…
+connections-manage = Verbindungen…
+connections-manage-group = Einrichtung
+connections-tasks-group = Aufgaben
+connections-tasks-open = Aufgaben öffnen
+connections-tasks-add-selection = Auswahl als Aufgabe hinzufügen
+connections-tasks-nothing-selected = Markiere zuerst die Wörter, die zur Aufgabe werden sollen.
+connections-tasks-added = Zu den Aufgaben des Papers hinzugefügt.
+connections-zotero-not-answering = Zotero antwortet nicht
+ribbon-plugins = Plugins
+plugins-manage = Plugins…
+plugins-manage-group = Einrichtung
+connections-use = In der Verbindungsleiste zeigen
+connections-use-zotero-help = Aus Zotero zitieren, Markierungen zitieren und von einem Zitat zur Quelle springen.
+connections-use-tasks-help = Die Aufgaben dieses Papers, im Aufgaben-Tab und aus der Auswahl.
+connections-use-ai-help = Ein KI-Agent, der dieses Paper liest und, wenn du es erlaubst, markierten Text schreibt.
+connections-zotero-check = Verbindung
+connections-zotero-check-help = Zotero erneut fragen, zum Beispiel nach dem Start oder nach Eingabe eines Schlüssels.
+connections-zotero-target = Quellen öffnen in
+connections-zotero-target-help = Wohin „In Zotero zeigen“ und „Markierung zeigen“ führen, wenn yaz im Browser läuft. Gilt für diesen Browser.
+connections-zotero-target-reader = Leseansicht des Papertools
+connections-zotero-target-web = Zotero im Web (zotero.org)
+connections-zotero-target-app = Zotero auf diesem Computer
+connections-check = Jetzt prüfen
+connections-checking = Prüfe…
+connections-tasks-status = Status
+connections-tasks-none = Kein Aufgabendienst installiert.
+connections-tasks-signed-out = Nicht bei { $service } angemeldet.
+connections-tasks-linked = { $service }, Liste „{ $list }“.
+connections-tasks-unlinked = Bei { $service } angemeldet. Dieses Paper hat noch keine Liste.
+connections-tasks-list = Liste dieses Papers
+connections-tasks-list-help = Welche Liste der Aufgaben-Tab für das offene Paper zeigt.
+connections-obsidian-later = Noch nicht verfügbar.
+connections-papertool-group = Papertool
+papertool-connected = Verbunden als { $name }, Paper „{ $paper }“.
+papertool-not-connected = Nicht verbunden. yaz nutzt seine eigenen Plug-ins. Das Papertool verbindet sich von selbst, wenn yaz darüber geöffnet wird.
+papertool-open-settings = Im Papertool öffnen
+papertool-project = Projekt
+papertool-service-not-ready = { $service }: im Papertool nicht eingerichtet ({ $state }).
+papertool-service-tasks = Aufgaben aus dem Papertool
+papertool-service-tasks-help = Aus: Der Aufgaben-Tab nutzt das eigene Aufgaben-Plug-in von yaz (Todoist).
+papertool-service-formalities = Formalien aus dem Papertool
+papertool-service-formalities-help = Grenzen und Regeln des Journals, genutzt von „Formalien prüfen“.
+papertool-service-styles = Schreibstile aus dem Papertool
+papertool-service-styles-help = Dein Stil und die freigegebenen deiner Co-Autoren, genutzt von „Stil prüfen“.
+papertool-service-literature = Literatur aus dem Papertool
+papertool-service-literature-help = Das Papertool schreibt die Literaturdatei des Papers. Aus: Die eigene Zotero-Verbindung von yaz pflegt sie.
+papertool-service-notes = Notizen aus dem Papertool
+papertool-service-notes-help = Die Notizen des Papers.
+check-run = Paper prüfen
+check-title = Paper-Prüfung
+settings-on = An
+settings-off = Aus
+connections-tasks-add-title = Als Aufgabe hinzufügen
+check-count-words = Wörter
+check-count-pages = Seiten
+check-count-abstractWords = Wörter im Abstract
+check-count-references = Quellen
+check-count-language = Sprache
+check-count-documentClass = Dokumentklasse
+check-run-formalities = Formalien prüfen
+check-run-style = Stil prüfen
+check-start = Prüfen
+check-formalities-of = Formalien: { $venue }
+check-no-venue = Für dieses Paper ist im Papertool kein Zieljournal eingetragen, daher gibt es nichts zu prüfen.
+check-style = Stil
+check-against = Wessen Stil
+check-against-own = Mein Stil
+check-against-all = Alle Autoren
+check-again = Erneut prüfen
+check-running = Das Papertool prüft das Paper…
+check-failed = Die Prüfung lief nicht: { $reason }
+check-not-saved = das Paper konnte vorher nicht gespeichert werden
+check-nothing = Nichts gefunden.
+check-found = { $count } Stellen zum Ansehen.
+check-formalities = Formalien
+check-formalities-none = Nichts gefunden. Wo im Papertool für das Journal keine Grenzen hinterlegt sind, gibt es nichts zu prüfen.
+check-style-of = Stil: { $name }
+check-style-missing = Keine Referenztexte dieser Person in der Sprache des Papers.
+check-style-none = Nichts fällt auf.
+check-high = höher als üblich
+check-low = niedriger als üblich
+connections-provided-by = Bereitgestellt vom Plugin { $name }, Version { $version }.
+connections-ai-connect = KI-Agent verbinden
+connections-ai-disconnect = KI-Agent trennen
+connections-ai-allow-writing = KI schreiben lassen
+connections-ai-forbid-writing = KI nicht mehr schreiben lassen
+connections-ai-connected = KI-Verbindung bereit. Claude Code im Ordner dieses Papers starten; es findet yaz über { $file }. Der Agent kann lesen; damit er Text einfügen oder Änderungen vorschlagen darf, „KI schreiben lassen“ klicken. Damit Notizen aus dem Review-Tab direkt in der Sitzung ankommen, so starten: MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels server:yaz-notes
+connections-ai-disconnected = KI-Agent getrennt. Er kann dieses Paper nicht mehr lesen oder ändern.
+connections-ai-writing-allowed = Die KI darf jetzt Text einfügen – nur als \ai[…] markiert, nie \proofed.
+connections-ai-writing-forbidden = Die KI kann das Paper nicht mehr ändern.
 
 date-today = Der Tag der Übersetzung
 date-on = Ein bestimmter Tag
@@ -623,12 +786,14 @@ compile-choose-engine = Übersetzen mit…
 compile-open-log = Protokoll öffnen
 
 ribbon-compact = Schmales Menüband
+ribbon-more = Weitere Befehle
 
 ## Die Dateiliste
 
 files-show-hidden = Versteckte Ordner
 files-show-other = Andere Dateitypen
 files-show-build = Build-Dateien
+files-show-ignored = Ignorierte Dateien
 files-dim-build = Build-Dateien dämpfen
 files-expand = { $name } öffnen
 files-collapse = { $name } schließen
@@ -648,6 +813,10 @@ joined-drifted = Das verbundene Dokument passt nicht mehr zu seinen Dateien, Än
 ## Gemeinsame Sitzung: mehrere Personen in einem Projekt (ADR-0035)
 
 collab-someone = Jemand
+collab-agent-name = Claude von { $name }
+collab-agent-working = Claude von { $name } schreibt in { $file }…
+collab-agent-wrote = Claude von { $name } hat { $file } geändert.
+collab-agent-mark = Gerade geschrieben von Claude von { $name }
 collab-state-starting = Tritt bei …
 collab-state-ready = Geteilt
 collab-state-unsent = Geteilt, Änderungen noch nicht gesendet
@@ -666,6 +835,7 @@ collab-refused = Nicht geteilt, weil zu groß oder kein Text: { $files }
 collab-compiled = Jemand hat das Dokument übersetzt. Das neue PDF wird angezeigt.
 collab-compiled-failed = Jemand hat das Dokument übersetzt; dabei ist kein PDF entstanden.
 error-collab-not-shared = Dieser Server teilt keine Projekte. Er muss mit --share gestartet werden.
+error-collab-agent-unnamed = Ein Agent hat eine Änderung angekündigt, ohne zu sagen, wessen Agent er ist.
 error-collab-unavailable = Die gemeinsame Sitzung war nicht erreichbar.
 error-collab-schema = Das gemeinsame Dokument stammt von einem neueren yaz.
 error-collab-flush-timeout = Der Ordner konnte nicht rechtzeitig auf den neuesten Stand gebracht werden.
@@ -832,6 +1002,8 @@ citations-unresolved = { $count } davon lassen sich nicht auflösen. Zum Nachseh
 citations-no-bibliography = Es ist keine Literaturdatei geladen, deshalb kann nichts aufgelöst werden.
 citations-not-in-bibliography = Nicht in der Literaturdatei.
 citations-uses = { $count }-mal zitiert.
+citations-show-in-zotero = In Zotero zeigen
+citations-zotero-not-found = Zotero hat keinen Eintrag für { $key }.
 
 ## Einstellungen des Zotero-Plugins.
 
@@ -942,7 +1114,8 @@ details-task-priority-4 = Normal
 latex-packages-glossary-detail-kind = Glossareintrag
 latex-packages-glossary-detail-key = Schlüssel
 latex-packages-glossary-detail-meaning = Bedeutet
-connections-tasks-sign-in-first = Zuerst unter Einstellungen → Plugins bei Todoist anmelden.
+connections-tasks-sign-in-first = Zuerst unter Einstellungen → Verbindungen bei Todoist anmelden.
+tasks-provider-papertool = Papertool
 connections-tasks-link = Liste dieser Arbeit wählen
 connections-tasks-relink = Liste dieser Arbeit wechseln
 settings-installed-plugins = Installierte Plugins
@@ -981,6 +1154,12 @@ files-rename-title = Umbenennen in
 files-delete-confirm = { $name } löschen?
 files-delete-detail = Wandert in den Papierkorb und lässt sich von dort zurückholen.
 files-deleted = { $name } liegt jetzt im Papierkorb.
+files-upload = Dateien hochladen…
+files-uploaded = Hochgeladen: { $count }
+files-upload-too-large = { $name } wurde nicht hochgeladen: Die Datei ist größer als 50 MB.
+files-upload-bad-name = { $name } wurde nicht hochgeladen: So kann eine Datei hier nicht heißen.
+files-download-project = Projekt als ZIP herunterladen
+files-packing = Das Projekt wird gepackt…
 dialog-cancel = Abbrechen
 
 ## Ein Projekt anlegen
@@ -1004,6 +1183,9 @@ new-project-kind-book-detail = Kapitel, mit Vor- und Nachspann und doppelseitige
 new-project-kind-beamer = Präsentation
 new-project-kind-beamer-detail = Folien, mit beamer.
 new-project-makes = Enthält main.tex, einen Ordner images und einen Ordner build.
+new-project-numbered = Nummerierte Ordner
+new-project-numbered-detail = 00_meta, 10_sections, 20_figures, 30_tables, 40_data, 50_literature, 60_style, 90_submission – in jedem Projekt gleich, oben liegt nur noch main.tex.
+new-project-makes-numbered = Enthält eine main.tex, die die Teile zusammensetzt, die nummerierten Ordner und einen Ordner build.
 new-project-back = Zurück
 new-project-next = Weiter
 new-project-create = Anlegen
@@ -1015,3 +1197,171 @@ error-fs-bad-name = Dieser Name lässt sich für Datei oder Ordner nicht verwend
 error-fs-exists = Dort liegt bereits etwas dieses Namens.
 error-fs-delete-root = Ein Projekt kann sich nicht selbst löschen.
 error-project-unknown-kind = yaz kennt diese Art Dokument nicht.
+error-project-unknown-layout = yaz kennt diese Ordnerstruktur nicht.
+
+## AI writing plugin (ADR-0039)
+
+ai-tab-title = KI-Schreiben
+ai-no-document = Öffne ein Dokument, um seine KI-Sätze zu sehen.
+ai-empty = Noch keine KI-Sätze in diesem Dokument. Ein unter Verbindungen → KI verbundener KI-Agent schreibt sie als \ai[…]{…}.
+ai-all-done = Hier ist nichts mehr zu prüfen.
+ai-progress = { $proofed } von { $total } geprüft
+ai-filter-todo = Zu prüfen
+ai-filter-edited = Von dir bearbeitet
+ai-filter-proofed = Geprüft
+ai-filter-all = Alle
+ai-line = Zeile { $line }
+ai-status-open = offen
+ai-status-edited = von dir bearbeitet
+ai-status-proofed = geprüft
+ai-action-previous = ↑ Zurück
+ai-action-next = ↓ Weiter
+ai-action-show = In Zotero zeigen
+ai-action-proof = Geprüft ✓
+ai-action-reject = Verwerfen ✗
+ai-detail-your-edit = Deine Änderungen an dem, was die KI schrieb
+ai-detail-highlight = Markierung in { $source }, Seite { $page }
+ai-detail-highlight-missing = Markierung { $key } ist (noch) nicht in der Bibliothek.
+ai-detail-claim = Die Quelle sagt: { $claim }
+ai-detail-use = { $use }
+ai-detail-no-highlight = Keine Markierung belegt diesen Satz (ein Datensatz, eine Webseite oder eine Quelle ohne PDF). Bitte von Hand prüfen.
+ai-action-go = Zum Satz
+ai-search-placeholder = Sätze, Quellen, Passagen durchsuchen
+ai-scope-label = Welche Sätze
+ai-scope-paper = Ganzes Paper
+ai-scope-file = Diese Datei
+ai-filter-label = Filter
+ai-filter-weak = Schwach belegt
+ai-filter-missing = Ohne Markierung
+ai-support-direct = belegt
+ai-support-partial = teilweise belegt
+ai-support-none = nicht belegt
+ai-support-missing = ohne Markierung
+ai-count-open = { $count } offen
+ai-count-edited = { $count } bearbeitet
+ai-count-weak = { $count } schwach belegt
+ai-count-missing = { $count } ohne Markierung
+ai-file-open = { $count } zu prüfen
+ai-file-done = alles geprüft
+ai-file-unknown = Offenes Dokument
+ai-section-none = Vor dem ersten Abschnitt
+ai-guide-title = Dein Schreibstil
+ai-guide-explain = Die KI liest diesen Leitfaden und deine letzten Änderungen, bevor sie schreibt. Er bleibt auf diesem Computer und gilt für jedes Paper.
+ai-guide-placeholder = Kurze Regeln, z. B. „Aktiv formulieren.“ oder „Nie ‚signifikant‘ ohne Zahl.“
+ai-guide-proposed = Die KI schlägt diesen Leitfaden vor, aus der Art, wie du ihre Sätze bearbeitet hast:
+ai-guide-accept = Diesen Leitfaden verwenden
+ai-guide-dismiss = Verwerfen
+ai-guide-learned = Gelernt aus { $decided } Entscheidungen: { $rewritten } Umformulierungen, { $rejected } verworfen.
+ai-setting-commit = Eine Git-Version speichern, wenn ich einen Satz prüfe oder verwerfe
+ai-command-next = Nächster zu prüfender KI-Satz
+ai-command-next-description = Zum nächsten mit \ai markierten Satz springen, den du noch nicht geprüft hast.
+ai-command-previous = Vorheriger zu prüfender KI-Satz
+ai-command-previous-description = Zum vorherigen mit \ai markierten Satz springen, den du noch nicht geprüft hast.
+ai-command-proof = Diesen KI-Satz als geprüft markieren
+ai-command-proof-description = Du hast den Satz unter dem Cursor mit seiner Markierung abgeglichen: \ai wird zu \proofed, und eine Version wird gespeichert.
+ai-command-reject = Diesen KI-Satz verwerfen
+ai-command-reject-description = Den KI-Satz unter dem Cursor löschen und als verworfen merken.
+ai-notice-all-proofed = Jeder KI-Satz in diesem Dokument ist geprüft.
+ai-notice-no-mark-here = Der Cursor steht in keinem KI-Satz.
+ai-notice-mark-moved = Dieser Satz hat sich geändert oder verschoben; die Ansicht wurde aktualisiert.
+ai-notice-highlight-not-in-library = Markierung { $key } ist (noch) nicht in der Bibliothek.
+ai-notice-no-repository = Geprüft, aber keine Version gespeichert: Dieses Projekt hat kein Git-Repository.
+ai-notice-commit-failed = Geprüft, aber das Speichern der Version ist fehlgeschlagen: { $error }
+ai-tool-insert-ai-text = Sätze in das offene Paper einfügen, gekennzeichnet als von KI geschrieben und noch nicht geprüft: yaz setzt sie in \ai[MARKIERUNGEN]{…}. Jede Einfügung muss die Zotero-Markierungen nennen, auf denen sie beruht. Zuerst writing_style aufrufen. Braucht die Schreiberlaubnis.
+ai-tool-list-ai-marks = Jeden Satz im offenen Paper (Hauptdatei und alle eingebundenen Dateien) auflisten, der mit \ai oder \proofed markiert ist, mit Status (offen, von der Autorin oder dem Autor bearbeitet, geprüft), Markierungsschlüsseln, Datei, Zeile, Abschnitt und zitierten Schlüsseln.
+ai-tool-writing-style = Wie diese Person schreibt: ihr Stil-Leitfaden und die letzten KI-Sätze, die sie umformuliert oder verworfen hat, aus all ihren Papern. Vor dem Schreiben lesen.
+ai-tool-propose-style-guide = Einen neuen Stil-Leitfaden vorschlagen, abgeleitet aus writing_style. Die Person nimmt ihn in yaz an oder verwirft ihn; vorher gilt er nicht.
+ai-notice-none-shown = Kein Satz passt zum Filter.
+ai-notice-none-here = Diese Datei hat keine KI-Sätze.
+ai-notice-wrapped = Ende der Liste erreicht; weiter am anderen Ende.
+ai-none-in-file = Keine KI-Sätze in dieser Datei.
+ai-finalise-ready = { $file }: alle { $count } KI-Sätze sind geprüft.
+ai-finalise = Markierungen entfernen
+ai-finalise-confirm = Die { $count } \proofed-Markierungen aus { $file } entfernen? yaz speichert eine Version mit und eine ohne; welche Sätze von der KI stammen, bleibt in deinem Journal.
+ai-finalise-yes = Ja, entfernen
+ai-finalise-no = Behalten
+ai-notice-not-all-proofed = Noch nicht jeder KI-Satz in dieser Datei ist geprüft.
+ai-notice-finalised = { $count } Markierungen aus { $file } entfernt. Der Text ist jetzt normaler Text.
+ai-tool-list-finalised = Für Dateien des offenen Papers, deren geprüfte KI-Sätze zu normalem Text wurden: was die KI je Satz schrieb, was daraus wurde und ob der Autor es geändert hat. Nur lesend.
+
+## Überarbeiten: vorgeschlagene Änderungen und Kommentare (ADR-0040)
+
+workspace-tab-review = Überarbeiten
+ribbon-review = Überarbeiten
+review-suggesting = Änderungen vorschlagen
+review-suggesting-on = Vorschlagsmodus: Was Sie tippen, wird als Vorschlag markiert
+review-suggesting-off = Direkt bearbeiten
+review-add-comment = Kommentar hinzufügen
+review-comment-placeholder = Ihr Kommentar
+review-comment-send = Kommentieren
+review-reply = Antworten
+review-resolve = Erledigt
+review-accept = Annehmen
+review-reject = Ablehnen
+review-accept-all = Alle Änderungen annehmen
+review-reject-all = Alle Änderungen ablehnen
+review-anonymous = Jemand
+review-kind-added = eingefügt
+review-kind-deleted = gelöscht
+review-kind-replaced = ersetzt
+review-kind-highlight = kommentiert
+review-kind-comment = kommentiert
+review-not-latex = Überarbeiten funktioniert in LaTeX-Dateien.
+review-empty = Keine Vorschläge oder Kommentare. Schalten Sie „Änderungen vorschlagen“ ein, um Änderungen vorzuschlagen, oder markieren Sie Text und fügen Sie einen Kommentar hinzu.
+review-filter = Anzeigen
+review-filter-all = Alle ({ $count })
+review-filter-changes = Änderungen ({ $count })
+review-filter-comments = Kommentare ({ $count })
+review-name-title = Ihr Name für die Überarbeitung
+review-name-placeholder = Vor- und Nachname
+
+## Dokument-Reiter: woher ein Wert kommt, wenn er hier nicht geändert werden kann
+
+meta-defined-in = Festgelegt in { $file }. Öffnen Sie diese Datei, um es zu ändern.
+meta-from-macro = Kommt aus einem Makro in { $file }. Dort ändern.
+meta-several-authors = Mehrere Autorinnen und Autoren, in { $file }. Dort ändern.
+meta-from-settings = Kommt aus der Tabelle [document] in yaz.toml, die der Paper-Dienst aktuell hält.
+
+# Notizen für den Agenten (ADR-0042)
+format-note-for-agent = Für den Agenten
+format-agent-short = Agent
+format-comment-short = Kommentar
+pdf-pick-cancel = Abbrechen
+pdf-pick-not-found = Diese Stelle ist im Quelltext nicht zu finden. Neu kompilieren oder im Editor markieren.
+review-section-colleagues = Kollegen
+review-section-agent = Agent
+agent-review-delivery = Notizen an den Agenten
+agent-review-direct = Direkt
+agent-review-collected = Gebündelt
+agent-review-send = An den Agenten senden ({ $count })
+agent-review-new = Neue Notiz
+agent-review-not-connected = Kein Agent verbunden. Verbinden, dann Claude Code im Ordner des Papers starten.
+agent-review-listening = Der Agent hört zu: Notizen kommen beim Senden in seiner Sitzung an.
+agent-review-not-listening = Der Agent ist verbunden, hört aber nicht zu. Claude Code im Ordner des Papers so starten: MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels server:yaz-notes — oder ihm sagen „arbeite die Notizen in yaz ab“.
+agent-review-no-writing = Schreiben ist aus, daher kann der Agent noch nichts vorschlagen (Verbindungen → KI schreiben lassen).
+agent-review-show-notes = Notizen
+agent-review-show-done = Erledigte
+agent-review-show-suggestions = Vorschläge ({ $count })
+agent-review-show-ai = KI-Text zu prüfen ({ $count })
+agent-review-show-proofed = Geprüft ({ $count })
+agent-review-notes = Notizen
+agent-review-no-notes = Noch keine Notizen. Text im Editor oder im PDF markieren und „Für den Agenten“ wählen.
+agent-review-suggestions = Vorschläge des Agenten
+agent-review-no-suggestions = Keine Vorschläge des Agenten in diesem Dokument.
+agent-review-ai = KI-Sätze
+agent-note-waiting = wartet
+agent-note-sent = gesendet
+agent-note-answered = beantwortet
+agent-note-done = erledigt
+agent-note-whole-paper = das ganze Paper
+agent-note-answer = Agent
+agent-note-finish = Erledigt
+agent-note-reopen = Wieder öffnen
+agent-note-remove = Entfernen
+agent-note-title = Notiz für den Agenten zur Markierung
+agent-note-title-general = Notiz für den Agenten zum Paper
+agent-note-placeholder = Was soll der Agent tun? z. B. „Kürzer“, „Hier die Quelle zitieren“
+agent-note-sent-message = An den Agenten gesendet.
+agent-note-sent-unheard = Gesendet. Der Agent hört gerade nicht zu; er sieht die Notiz, wenn er nachschaut.
+agent-note-kept = Notiz gespeichert. Mit den anderen unter Review → Agent senden.
+agent-notes-sent = An den Agenten gesendet.

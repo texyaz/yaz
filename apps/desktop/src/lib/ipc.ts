@@ -8,6 +8,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import { openRevealed } from "./revealLink";
 
 /** A file inside the open project. */
 export interface ProjectFile {
@@ -21,6 +22,8 @@ export interface ProjectFile {
    * frontend would be a second list to keep right.
    */
   kind: "tex" | "bib" | "style" | "pdf" | "image" | "build" | "other";
+  /** Left out by `.gitignore` or by `hide` in `yaz.toml`. */
+  ignored?: boolean;
 }
 
 /** The open project, as the backend sees it. */
@@ -28,6 +31,8 @@ export interface ProjectInfo {
   root: string;
   entry: string;
   files: ProjectFile[];
+  /** The folders `.gitignore` or `hide` leave out, with what is in them. */
+  ignoredDirectories?: string[];
   /**
    * Every folder in the project, including the ones holding nothing.
    *
@@ -88,6 +93,16 @@ export function compile(root: string): Promise<CompileResult> {
   return invoke<CompileResult>("compile_project", { root });
 }
 
+/** Whether the server has compiled this project since it started. */
+export function compileIsWarm(root: string): Promise<boolean> {
+  return invoke<boolean>("compile_is_warm", { root });
+}
+
+/** Whether the next compile first fetches the TeX files it needs. */
+export function compileFetchesFirst(): Promise<boolean> {
+  return invoke<boolean>("compile_fetches_first");
+}
+
 /** What an earlier compile left in the project for its entry document. */
 export interface ExistingBuild {
   /** Absolute path to the PDF, as a compile names it. */
@@ -127,6 +142,14 @@ export interface EngineInfo {
 }
 
 /** Per-project settings, as persisted in `yaz.toml`. */
+/** `[document]` in `yaz.toml`. */
+export interface DocumentMetadata {
+  title?: string;
+  authors?: string[];
+  date?: string;
+  language?: string;
+}
+
 export interface ProjectSettings {
   engineId: string | null;
   entry: string | null;
@@ -140,6 +163,8 @@ export interface ProjectSettings {
    * and believe they have changed something.
    */
   images: string;
+  /** `[document]` in `yaz.toml`: a fallback for what the LaTeX does not say. */
+  document: DocumentMetadata | null;
 }
 
 /**
@@ -237,6 +262,30 @@ export function reportReady(): Promise<number> {
   return invoke<number>("report_ready");
 }
 
+/** Where a line of the source was set in the PDF, in PDF points from the top left. */
+export interface PdfSpot {
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Forward search: from a line of a project file to its place in the PDF. */
+export async function locateInPdf(
+  root: string,
+  synctexPath: string,
+  path: string,
+  line: number,
+): Promise<PdfSpot | null> {
+  return invoke<PdfSpot | null>("locate_in_pdf", {
+    root,
+    synctexPath,
+    path,
+    line,
+  });
+}
+
 /** Read a produced artefact as bytes — used to hand the PDF to pdf.js. */
 /** Where in the source a point in the PDF came from. */
 export interface SourceLocation {
@@ -282,11 +331,28 @@ export async function readProjectBytes(
   root: string,
   relativePath: string,
 ): Promise<Uint8Array> {
-  const bytes = await invoke<number[]>("read_project_bytes", {
-    root,
-    relativePath,
-  });
-  return new Uint8Array(bytes);
+  return asBytes(
+    await invoke<Bytes>("read_project_bytes", {
+      root,
+      relativePath,
+    }),
+  );
+}
+
+/**
+ * What a command that answers with bytes hands back: an `ArrayBuffer` from
+ * the desktop's IPC, a `Uint8Array` from the web build's `fetch`. An array of
+ * numbers is what both used to be, and still reads.
+ */
+type Bytes = ArrayBuffer | Uint8Array | number[];
+
+function asBytes(bytes: Bytes): Uint8Array {
+  return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+}
+
+/** A path for a header: every header value must be plain ASCII. */
+function headerValue(text: string): string {
+  return encodeURIComponent(text);
 }
 
 /** Write a project-relative file as bytes, creating its folders. */
@@ -295,18 +361,40 @@ export async function writeProjectBytes(
   relativePath: string,
   contents: Uint8Array,
 ): Promise<void> {
-  return invoke("write_project_bytes", {
-    root,
-    relativePath,
-    // Tauri's IPC carries JSON, so the bytes cross as numbers. Fine for the
-    // images this exists for; a video of any length would want a stream.
-    contents: Array.from(contents),
+  // The bytes are the body and the paths ride in headers: a raw request,
+  // which both hosts carry as bytes rather than as a JSON array of numbers.
+  return invoke("write_project_bytes", contents, {
+    headers: {
+      "yaz-root": headerValue(root),
+      "yaz-path": headerValue(relativePath),
+    },
   });
 }
 
+/** The most one file brought into the project may hold (as Rust refuses). */
+export const UPLOAD_LIMIT = 50 * 1024 * 1024;
+
 export async function readArtefact(path: string): Promise<Uint8Array> {
-  const bytes = await invoke<number[]>("read_artefact", { path });
-  return new Uint8Array(bytes);
+  return asBytes(await invoke<Bytes>("read_artefact", { path }));
+}
+
+/** The project as one zip, without `build/` and dot-folders. */
+export async function projectArchive(root: string): Promise<Uint8Array> {
+  return asBytes(await invoke<Bytes>("project_archive", { root }));
+}
+
+/**
+ * Ask, in the desktop's own save dialog, where to keep some bytes, and write
+ * them there. Where they went, or null when the dialog was cancelled. The web
+ * build never calls this: a browser saves a download itself.
+ */
+export function saveBytesAs(
+  name: string,
+  contents: Uint8Array,
+): Promise<string | null> {
+  return invoke("save_bytes_as", contents, {
+    headers: { "yaz-name": headerValue(name) },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -321,7 +409,7 @@ export async function readArtefact(path: string): Promise<Uint8Array> {
 
 /** Which Zotero source is answering, and whether it is current. */
 export interface ZoteroStatus {
-  source: "better-bibtex" | "local-api" | "exported-bib" | "sqlite" | "none";
+  source: "better-bibtex" | "local-api" | "exported-bib" | "sqlite" | "web" | "none";
   sourceKey: string;
   isLive: boolean;
   keysAreAuthoritative: boolean;
@@ -530,6 +618,102 @@ export function zoteroLaunch(pluginId: string): Promise<void> {
   return invoke<void>("plugin_zotero_launch", { pluginId });
 }
 
+/**
+ * What a reveal answered: whether the library had it, and — from the web
+ * server, where the server's own opener would show it to nobody — the link for
+ * this page to open.
+ */
+interface Revealed {
+  found: boolean;
+  open: string | null;
+}
+
+function revealed(answer: Revealed | boolean): boolean {
+  // A desktop build of an older host answered a plain boolean.
+  if (typeof answer === "boolean") return answer;
+  if (answer.open) openRevealed(answer.open);
+  return answer.found;
+}
+
+/** Where a source opens from the browser: the project's reader, zotero.org, or Zotero on this machine. */
+export type ZoteroTarget = "reader" | "web" | "app";
+
+const ZOTERO_TARGET_KEY = "yaz.zotero.target";
+
+/** The person's choice, kept in this browser. */
+export function zoteroTarget(): ZoteroTarget {
+  try {
+    const stored = localStorage.getItem(ZOTERO_TARGET_KEY);
+    if (stored === "web" || stored === "app") return stored;
+  } catch {
+    // No storage: the default.
+  }
+  return "reader";
+}
+
+export function setZoteroTarget(target: ZoteroTarget): void {
+  try {
+    localStorage.setItem(ZOTERO_TARGET_KEY, target);
+  } catch {
+    // Not kept; it still holds for nothing, which is the default.
+  }
+}
+
+/**
+ * Select the item behind a citation key in Zotero. `false` when the library
+ * has no item with that key. The link is the Rust side's to build.
+ */
+export async function zoteroReveal(
+  pluginId: string,
+  citationKey: string,
+): Promise<boolean> {
+  return revealed(
+    await invoke<Revealed>("plugin_zotero_reveal", {
+      pluginId,
+      citationKey,
+      target: zoteroTarget(),
+    }),
+  );
+}
+
+export async function zoteroRevealAnnotation(
+  pluginId: string,
+  annotationKeys: string[],
+  citationKey: string | null,
+  root: string | null = null,
+): Promise<boolean> {
+  return revealed(
+    await invoke<Revealed>("plugin_zotero_reveal_annotation", {
+      pluginId,
+      annotationKeys,
+      citationKey,
+      root,
+      target: zoteroTarget(),
+    }),
+  );
+}
+
+/** One highlight by key: `plugin_zotero_highlight`. */
+export interface ZoteroHighlight {
+  key: string;
+  attachmentKey: string;
+  page: number | null;
+  citationKey: string | null;
+  text: string | null;
+  comment: string | null;
+  color: string | null;
+}
+
+export function zoteroHighlight(
+  pluginId: string,
+  annotationKey: string,
+): Promise<ZoteroHighlight | null> {
+  return invoke<ZoteroHighlight | null>("plugin_zotero_highlight", {
+    pluginId,
+    annotationKey,
+  });
+}
+
 /** A bundled core plugin, as the Rust side reports it. */
 export interface CorePlugin {
   id: string;
@@ -587,6 +771,102 @@ export interface McpStatus {
   token: string | null;
   /** How many tools an agent can reach right now. */
   tools: number;
+  /** Whether the author has allowed tools that change the paper (ADR-0038). */
+  writeAllowed: boolean;
+  /** Whether an agent's channel is listening for notes (ADR-0042). */
+  listening?: boolean;
+}
+
+/** How notes reach the agent (ADR-0042). */
+export type Delivery = "direct" | "collected";
+
+/** Where a note for the agent is in its life. */
+export type NoteStatus = "waiting" | "sent" | "answered" | "done";
+
+/** A note for the agent, kept beside the paper. */
+export interface AgentNote {
+  id: string;
+  file: string | null;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  line: number | null;
+  text: string;
+  author: string | null;
+  created: number;
+  status: NoteStatus;
+  answer: string | null;
+}
+
+/** A project's notes for the agent. */
+export interface AgentNotes {
+  delivery: Delivery;
+  notes: AgentNote[];
+}
+
+/** What the author writes into a note. */
+export interface NewAgentNote {
+  file: string | null;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  line: number | null;
+  text: string;
+  author: string | null;
+}
+
+export function agentNotes(root: string): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_notes", { root });
+}
+
+export function agentNoteAdd(
+  root: string,
+  note: NewAgentNote,
+): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_note_add", { root, note });
+}
+
+export function agentNotesSend(root: string): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_notes_send", { root });
+}
+
+export function agentNotesDelivery(
+  root: string,
+  delivery: Delivery,
+): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_notes_delivery", { root, delivery });
+}
+
+export function agentNoteSet(
+  root: string,
+  id: string,
+  change: { status?: NoteStatus; text?: string },
+): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_note_set", {
+    root,
+    id,
+    status: change.status ?? null,
+    text: change.text ?? null,
+  });
+}
+
+export function agentNoteRemove(root: string, id: string): Promise<AgentNotes> {
+  return invoke<AgentNotes>("agent_note_remove", { root, id });
+}
+
+/** Allow or forbid an agent to call tools that change the paper. */
+export function mcpSetWriteAllowed(allowed: boolean): Promise<McpStatus> {
+  return invoke<McpStatus>("mcp_set_write_allowed", { allowed });
+}
+
+/** Write the open project's `.mcp.json`; resolves to its path. */
+export function mcpWriteClientConfig(): Promise<string> {
+  return invoke<string>("mcp_write_client_config");
+}
+
+/** Remove yaz from the open project's `.mcp.json` again. */
+export function mcpForgetClientConfig(): Promise<void> {
+  return invoke<void>("mcp_forget_client_config");
 }
 
 /** Start answering MCP, on a port or on whichever one is free. */
@@ -745,6 +1025,19 @@ export interface Commit {
   timestamp: string;
 }
 
+/** A file that differs from the last version. */
+export interface FileChange {
+  /** Relative to the project. */
+  path: string;
+  kind: "added" | "modified" | "deleted" | "other";
+}
+
+/** Whom a version is recorded in the name of. */
+export interface VersionAuthor {
+  name: string;
+  email: string;
+}
+
 /** A version-control backend the user could choose. */
 export interface VcsBackend {
   id: string;
@@ -764,6 +1057,10 @@ export interface VcsStatus {
   /** Whether anything differs from the last recorded version. */
   dirty: boolean;
   head: Commit | null;
+  /** The branch the project is on. */
+  branch: string | null;
+  /** Who records versions instead of yaz (`commits` in `yaz.toml`). */
+  keeper: string | null;
 }
 
 /** Every backend, whether or not it works here. */
@@ -795,11 +1092,49 @@ export function vcsDisable(root: string): Promise<VcsStatus> {
 export function vcsCommit(
   root: string,
   message?: string,
+  paths?: string[],
+  author?: VersionAuthor | null,
 ): Promise<Commit | null> {
   return invoke<Commit | null>("vcs_commit", {
     root,
     message: message ?? null,
+    paths: paths ?? null,
+    author: author ?? null,
   });
+}
+
+/** The versions that changed one file, most recent first. */
+export function vcsHistoryOf(root: string, path: string): Promise<Commit[]> {
+  return invoke<Commit[]>("vcs_history_of", { root, path });
+}
+
+/** The files a version changed against the one before it. */
+export function vcsFilesChanged(root: string, commit: string): Promise<FileChange[]> {
+  return invoke<FileChange[]>("vcs_files_changed", { root, commit });
+}
+
+/** One file's text as a version recorded it, or `null` when it has none. */
+export function vcsFileAt(
+  root: string,
+  commit: string,
+  path: string,
+): Promise<string | null> {
+  return invoke<string | null>("vcs_file_at", { root, commit, path });
+}
+
+/** Put one file back to how a version recorded it. */
+export function vcsRestoreFile(root: string, commit: string, path: string): Promise<void> {
+  return invoke<void>("vcs_restore_file", { root, commit, path });
+}
+
+/** The files that differ from the last version. */
+export function vcsChanges(root: string): Promise<FileChange[]> {
+  return invoke<FileChange[]>("vcs_changes", { root });
+}
+
+/** How one file differs from the last version, as a unified diff. */
+export function vcsDiff(root: string, path: string): Promise<string> {
+  return invoke<string>("vcs_diff", { root, path });
 }
 
 /** Recorded versions, most recent first. */
@@ -938,6 +1273,8 @@ export interface ViewPreferences {
   showHidden: boolean;
   showOther: boolean;
   showBuild: boolean;
+  /** Whether what `.gitignore` or `hide` leave out appears in the file list. */
+  showIgnored: boolean;
   ribbonOpen: boolean;
   ribbonHeight: string;
   ribbonVertical: boolean;
@@ -1005,8 +1342,14 @@ export function createProject(
   parent: string,
   name: string,
   kind: string,
+  numbered = false,
 ): Promise<ProjectInfo> {
-  return invoke<ProjectInfo>("create_project", { parent, name, kind });
+  return invoke<ProjectInfo>("create_project", {
+    parent,
+    name,
+    kind,
+    layout: numbered ? "numbered" : "plain",
+  });
 }
 
 /** Whether a project is shared as a session, and why not if it is not. */
@@ -1053,4 +1396,37 @@ export function collabFlush(
 /** Look at the folder now, for files written by something other than yaz. */
 export function collabRescan(root: string): Promise<void> {
   return invoke<void>("collab_rescan", { root });
+}
+
+/** Append to a plugin's journal (ADR-0039). */
+export function pluginJournalAppend(
+  pluginId: string,
+  entry: Record<string, unknown>,
+): Promise<void> {
+  return invoke("plugin_journal_append", { pluginId, entry });
+}
+
+/** A plugin's last journal entries, oldest first. */
+export function pluginJournalRead(
+  pluginId: string,
+  limit?: number,
+): Promise<Record<string, unknown>[]> {
+  return invoke("plugin_journal_read", { pluginId, limit: limit ?? null });
+}
+
+/** Record a version of named project files, for a plugin with `vcs`. */
+export function pluginVcsCommit(
+  pluginId: string,
+  root: string,
+  message: string,
+  paths: string[],
+  author?: VersionAuthor | null,
+): Promise<Commit | null> {
+  return invoke("plugin_vcs_commit", {
+    pluginId,
+    root,
+    message,
+    paths,
+    author: author ?? null,
+  });
 }

@@ -30,6 +30,7 @@
 //! exactly one shape of request, and refusing everything else is easier to
 //! read here than to configure elsewhere.
 
+pub mod outbox;
 pub mod protocol;
 pub mod tools;
 
@@ -41,6 +42,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::RwLock;
 
+pub use outbox::Outbox;
 pub use tools::{Registry, Tool, ToolFuture, ToolHandler};
 
 /// What can go wrong starting the server.
@@ -85,6 +87,17 @@ impl Server {
         version: String,
         registry: Arc<RwLock<Registry>>,
     ) -> Result<Self, Error> {
+        Self::start_with(port, name, version, registry, Arc::default()).await
+    }
+
+    /// Start listening, with messages for the agent taken from `outbox`.
+    pub async fn start_with(
+        port: u16,
+        name: String,
+        version: String,
+        registry: Arc<RwLock<Registry>>,
+        outbox: Arc<Outbox>,
+    ) -> Result<Self, Error> {
         let requested = SocketAddr::from(([127, 0, 0, 1], port));
         let listener = TcpListener::bind(requested)
             .await
@@ -107,11 +120,13 @@ impl Server {
                 match listener.accept().await {
                     Ok((stream, peer)) => {
                         let registry = Arc::clone(&registry);
+                        let outbox = Arc::clone(&outbox);
                         let token = token.clone();
                         let name = name.clone();
                         let version = version.clone();
                         tokio::spawn(async move {
-                            if let Err(error) = serve(stream, registry, token, name, version).await
+                            if let Err(error) =
+                                serve(stream, registry, outbox, token, name, version).await
                             {
                                 tracing::debug!(%peer, %error, "mcp connection ended");
                             }
@@ -170,6 +185,7 @@ fn generate_token() -> String {
 async fn serve(
     mut stream: TcpStream,
     registry: Arc<RwLock<Registry>>,
+    outbox: Arc<Outbox>,
     token: String,
     name: String,
     version: String,
@@ -193,6 +209,15 @@ async fn serve(
     let Some(id) = parsed.id.clone() else {
         return respond(&mut stream, 202, &json!({})).await;
     };
+
+    // The channel's long poll: answered from the outbox, not the registry,
+    // and allowed to take its time.
+    if parsed.method == "yaz/next_messages" {
+        let messages = outbox.take(std::time::Duration::from_secs(25)).await;
+        let response = protocol::Response::ok(id, json!({ "messages": messages }));
+        let body = serde_json::to_value(&response).unwrap_or_else(|_| json!({}));
+        return respond(&mut stream, 200, &body).await;
+    }
 
     let response = dispatch(parsed, id, registry, &name, &version).await;
     let body = serde_json::to_value(&response).unwrap_or_else(|_| json!({}));

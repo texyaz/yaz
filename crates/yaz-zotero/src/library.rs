@@ -65,7 +65,7 @@ use tokio::sync::OnceCell;
 use crate::ActiveSource;
 use crate::datadir::{self, DataDir};
 use crate::error::{Error, Result};
-use crate::local_api::{Availability, Endpoint, LocalApi};
+use crate::local_api::{Availability, Endpoint, LocalApi, WebAccount};
 use crate::model::{Annotation, Item};
 use crate::sqlite::SqliteSource;
 
@@ -82,6 +82,12 @@ pub struct Config {
     /// found here belongs to whoever runs the server, and offering it as the
     /// writer's library would be the silent wrong answer ADR-0008 forbids.
     pub remote: Option<Endpoint>,
+    /// A zotero.org account to read instead of any Zotero on a machine.
+    ///
+    /// Wins over `remote` and over this machine's data, for the same reason
+    /// `remote` wins over the data: whoever started the program said where
+    /// the library is.
+    pub web: Option<WebAccount>,
 }
 
 /// A connected Zotero library.
@@ -134,11 +140,12 @@ impl Library {
     /// anyway — a user without Zotero installed is not an error condition — so
     /// it is represented as [`ActiveSource::None`] rather than an `Err`.
     pub async fn connect(config: &Config, http: reqwest::Client) -> Self {
-        let mut api = match &config.remote {
-            Some(endpoint) => LocalApi::at(http, endpoint.clone()),
-            None => LocalApi::new(http),
+        let mut api = match (&config.web, &config.remote) {
+            (Some(account), _) => LocalApi::web(http, account.clone()),
+            (None, Some(endpoint)) => LocalApi::at(http, endpoint.clone()),
+            (None, None) => LocalApi::new(http),
         };
-        let live_status = api.availability().await;
+        let live_status = api.sign_in().await;
         if matches!(live_status, Availability::Available) {
             // Only for reporting. Knowing there are twelve libraries is what
             // makes "802 of 1590 items" visible rather than invisible.
@@ -149,16 +156,21 @@ impl Library {
 
         // Resolved, but not opened. Resolution reads two small text files and
         // stats one path; opening copies the whole database.
-        let data_dir = match config.remote {
-            Some(_) => None,
-            None => datadir::resolve(config.data_dir.as_deref()),
+        let data_dir = if config.remote.is_some() || config.web.is_some() {
+            None
+        } else {
+            datadir::resolve(config.data_dir.as_deref())
         };
         let offline_config = data_dir
             .as_ref()
             .filter(|dir| dir.has_database())
             .map(|dir| (dir.database(), config.scratch.clone()));
 
-        let failure = if let Some(endpoint) = &config.remote {
+        let failure = if config.web.is_some() {
+            Some(format!(
+                "zotero.org did not let the key in ({live_status:?})"
+            ))
+        } else if let Some(endpoint) = &config.remote {
             Some(format!("Zotero did not answer at {endpoint}"))
         } else if offline_config.is_none() {
             Some("no Zotero library was found on this machine".to_owned())
@@ -195,8 +207,14 @@ impl Library {
         if self.offline_config.is_some() {
             return ActiveSource::Sqlite;
         }
-        if self.live.is_some() && !self.demoted.load(Ordering::Relaxed) {
-            return ActiveSource::LocalApi;
+        if let Some(live) = &self.live
+            && !self.demoted.load(Ordering::Relaxed)
+        {
+            return if live.is_web() {
+                ActiveSource::WebLibrary
+            } else {
+                ActiveSource::LocalApi
+            };
         }
         ActiveSource::None
     }
@@ -329,6 +347,51 @@ impl Library {
             .lock()
             .expect("zotero library mutex poisoned");
         source.annotations(item_key)
+    }
+
+    /// Where the item behind a citation key is, personal library first.
+    ///
+    /// Always the copied database, never the live API: the copy holds Zotero's
+    /// native `citationKey` field for every library in one query, and the API
+    /// would need a request per library to answer the same question
+    /// (ADR-0008, amendment). Without a copy there is no answer, and saying so
+    /// beats a slow one that may be incomplete.
+    pub async fn locate_citation_key(
+        &self,
+        citation_key: &str,
+    ) -> Result<Vec<crate::reveal::Location>> {
+        // Without a copy, zotero.org can answer, slower but completely; a
+        // Zotero on a machine is not asked, as above.
+        if self.offline_config.is_none()
+            && let Some(api) = self.live_if_trusted().filter(|api| api.is_web())
+        {
+            return api.locate_citation_key(citation_key).await;
+        }
+        let source = self
+            .offline_source()
+            .await?
+            .lock()
+            .expect("zotero library mutex poisoned");
+        source.locate_citation_key(citation_key)
+    }
+
+    /// Where an annotation is, from the offline copy (see
+    /// [`Self::locate_citation_key`] for why only the copy).
+    pub async fn locate_annotation(
+        &self,
+        annotation_key: &str,
+    ) -> Result<Vec<crate::reveal::AnnotationLocation>> {
+        if self.offline_config.is_none()
+            && let Some(api) = self.live_if_trusted().filter(|api| api.is_web())
+        {
+            return api.locate_annotation(annotation_key).await;
+        }
+        let source = self
+            .offline_source()
+            .await?
+            .lock()
+            .expect("zotero library mutex poisoned");
+        source.locate_annotation(annotation_key)
     }
 
     /// The live source, unless it has already failed.

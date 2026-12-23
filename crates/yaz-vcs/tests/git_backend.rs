@@ -252,3 +252,98 @@ fn restoring_does_not_rewrite_line_endings() {
         "the restored file differs from what was recorded"
     );
 }
+
+#[test]
+fn a_files_only_version_leaves_other_changes_alone() {
+    let (_guard, root, backend) = project_or_skip!();
+    backend.initialise(&root).unwrap();
+    backend.commit(&root, "Start").unwrap();
+
+    std::fs::write(root.join("main.tex").as_std_path(), "\\proofed[K]{A.}\n").unwrap();
+    std::fs::write(root.join("notes.txt").as_std_path(), "unrelated work\n").unwrap();
+
+    let commit = backend
+        .commit_files(
+            &root,
+            "Proofed one sentence",
+            &[camino::Utf8Path::new("main.tex")],
+        )
+        .unwrap()
+        .expect("main.tex changed, so a version is recorded");
+    assert_eq!(commit.summary, "Proofed one sentence");
+
+    // The unrelated file is still waiting, untouched and unrecorded.
+    let left: Vec<String> = backend
+        .changes(&root)
+        .unwrap()
+        .into_iter()
+        .map(|change| change.path)
+        .collect();
+    assert_eq!(left, vec!["notes.txt".to_owned()]);
+
+    // And recording the same file again with no edit records nothing.
+    assert!(
+        backend
+            .commit_files(&root, "Again", &[camino::Utf8Path::new("main.tex")])
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_version_can_be_recorded_in_somebodys_name_without_an_identity_of_its_own() {
+    let (_guard, root, backend) = project_or_skip!();
+    // A repository as a sandbox finds it: no identity anywhere.
+    std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(root.as_std_path())
+        .status()
+        .unwrap();
+    let author = yaz_vcs::Author {
+        name: "Ada Lovelace".to_owned(),
+        email: "ada@example.org".to_owned(),
+    };
+    let commit = backend
+        .commit_files_as(
+            &root,
+            "First",
+            &[camino::Utf8Path::new("main.tex")],
+            Some(&author),
+        )
+        .unwrap()
+        .expect("a version");
+    assert_eq!(commit.author, "Ada Lovelace");
+    let committer = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%cn <%ce>"])
+        .current_dir(root.as_std_path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&committer.stdout).trim(),
+        "Ada Lovelace <ada@example.org>"
+    );
+    assert!(backend.status(&root).unwrap().branch.is_some());
+}
+
+#[test]
+fn a_diff_shows_an_edit_and_a_new_file() {
+    let (_guard, root, backend) = project_or_skip!();
+    backend.initialise(&root).unwrap();
+    backend.commit(&root, "First").unwrap();
+    std::fs::write(
+        root.join("main.tex").as_std_path(),
+        "\\documentclass{report}\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("new.tex").as_std_path(), "Hello\n").unwrap();
+
+    let edit = backend
+        .diff(&root, camino::Utf8Path::new("main.tex"))
+        .unwrap();
+    assert!(edit.contains("-\\documentclass{article}"), "{edit}");
+    assert!(edit.contains("+\\documentclass{report}"), "{edit}");
+    let new = backend
+        .diff(&root, camino::Utf8Path::new("new.tex"))
+        .unwrap();
+    assert!(new.contains("+Hello"), "{new}");
+}

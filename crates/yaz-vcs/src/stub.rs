@@ -58,6 +58,7 @@ impl VersionControl for Builtin {
             initialised: false,
             dirty: false,
             head: None,
+            branch: None,
         })
     }
 

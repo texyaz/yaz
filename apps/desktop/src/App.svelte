@@ -31,11 +31,60 @@
   import Settings, { type Section } from "./lib/Settings.svelte";
   import type { Health } from "./lib/StatusLight.svelte";
   import History from "./lib/History.svelte";
+  import HistoryBeside from "./lib/HistoryBeside.svelte";
+  import { papertoolTasks, type PapertoolTasks } from "./lib/tasks/papertool";
+  import PaperCheckPanel from "./lib/PaperCheck.svelte";
+  import {
+    checkFormalities,
+    checkStyle,
+    findQuote,
+    styleAuthors,
+    type Author,
+    type FormalitiesCheck,
+    type Hit,
+    type StyleResult,
+  } from "./lib/connect/check";
+  import type { Run } from "./lib/PaperCheck.svelte";
+  import type { CheckMark } from "./lib/editor/checkMarks";
+  import { changedRange } from "./lib/collab/changed";
+  import {
+    askServices,
+    ownServices,
+    storeOwnServices,
+    type Papertool,
+    type ServiceId,
+  } from "./lib/connect/services";
   import Outline from "./lib/Outline.svelte";
   import PluginView from "./lib/PluginView.svelte";
   import BibliographyFix from "./lib/BibliographyFix.svelte";
   import Citations from "./lib/Citations.svelte";
   import Tasks from "./lib/Tasks.svelte";
+  import Review from "./lib/Review.svelte";
+  import AgentReview from "./lib/AgentReview.svelte";
+  import { listen } from "@tauri-apps/api/event";
+  import {
+    AGENT,
+    Refused,
+    agentAcceptEdit,
+    agentAllEdits,
+    aiMarks,
+    anchorOf,
+    findAnchor,
+    isAgent,
+    lineAt,
+    suggestionEdit,
+  } from "./lib/agent/notes";
+  import {
+    documentMeta,
+    editableHere,
+    readProject,
+    withBuffer,
+  } from "./lib/editor/documentMeta";
+  import type {
+    DocumentFallback,
+    MetaField,
+    ProjectFile,
+  } from "./lib/editor/documentMeta";
   import Details from "./lib/Details.svelte";
   import type { Heading } from "./lib/editor/structure";
   import { LINE_NUMBERING } from "./lib/editor/lineNumbers";
@@ -107,15 +156,47 @@
   import * as layoutTree from "./lib/workspace/layout";
   import type { Node as LayoutNode, TabId } from "./lib/workspace/layout";
   import PdfView from "./lib/PdfView.svelte";
+  import { offerDownload } from "@yaz-host/download";
+  import { archiveName, pdfName } from "./lib/downloads";
+  import { pickFiles, uploadFiles } from "./lib/files/upload";
   import Picker from "./lib/Picker.svelte";
   import * as ipc from "./lib/ipc";
   import { readText, useSession, writeText } from "./lib/collab/store";
   import type { Session } from "./lib/collab/session";
-  import type { CollabBar, Peer } from "./lib/collab/presence";
-  import { initials } from "./lib/person";
+  import { othersOnce, type CollabBar, type Peer } from "./lib/collab/presence";
+  import { initials, type Person } from "./lib/person";
   import { signedInPerson } from "@yaz-host/account";
+  import {
+    acceptEdit,
+    allEdits,
+    authorColours,
+    authorId,
+    authorsIn,
+    commentEdit,
+    rejectEdit,
+    replyEdit,
+    requireAuthor,
+    resolveEdits,
+    reviewItems,
+    reviewRows,
+    commentNear,
+  } from "./lib/editor/review";
+  import type {
+    ReviewAuthor,
+    ReviewEdit,
+    ReviewItem,
+    ReviewRow,
+    ReviewThread,
+  } from "./lib/editor/review";
   import { describeError } from "./lib/errors";
   import { ownBuild, synctexFor } from "./lib/build";
+  import {
+    endInSource,
+    findInSource,
+    pickEnds,
+    type PdfPick,
+    type PdfWord,
+  } from "./lib/pdf/words";
   import { rememberProject, rememberedProject } from "./lib/session";
   import { clearRequestedProject, requestedProject } from "@yaz-host/start";
   import {
@@ -181,6 +262,7 @@
   import LearnPlugin from "../../../plugins/learn/src/main";
   import LatexPackagesPlugin from "../../../plugins/latex-packages/src/main";
   import TodoistPlugin from "../../../plugins/todoist/src/main";
+  import AiWritingPlugin from "../../../plugins/ai/src/main";
 
   /**
    * The editor component itself, not the plugin-facing handle.
@@ -204,6 +286,17 @@
       },
     ) => void;
     formattingNow: () => AppliedFormatting;
+    reviewItemsNow: () => ReviewItem[];
+    reviewEdit: (edits: ReviewEdit[]) => void;
+    selectionNow: () => { from: number; to: number };
+    composeNote: (draft: {
+      from: number;
+      to: number;
+      titleKey: string;
+      placeholderKey?: string | undefined;
+      onvalue: (value: string) => void;
+    }) => boolean;
+    goToOffset: (offset: number) => void;
   } | null>(null);
 
   /**
@@ -275,6 +368,9 @@
    * anything about it, which is the arrangement ADR-0005 asks for: this is a
    * courtesy for the bundled few, not a privilege they depend on.
    */
+  /** The installed plugins, as the Rust side lists them. */
+  let plugins = $state<ipc.CorePlugin[]>([]);
+
   function commandsOf(pluginId: string) {
     return commands.filter((command) => command.pluginId === pluginId);
   }
@@ -296,6 +392,40 @@
   let project = $state<ipc.ProjectInfo | null>(null);
   let currentFile = $state<string | null>(null);
   let docText = $state("");
+
+  /*
+   * Reviewing (ADR-0040). Whether typing is suggested, and who is reviewing:
+   * the signed-in person on a server, a name asked for once on a desktop.
+   */
+  const REVIEWER_KEY = "yaz.review.name";
+  let suggesting = $state(false);
+  let reviewerName = $state<string>(
+    (() => {
+      try {
+        return localStorage.getItem(REVIEWER_KEY) ?? "";
+      } catch {
+        return "";
+      }
+    })(),
+  );
+  /** Who is signed in at the server, whose name reviewing uses without asking. */
+  let signedIn = $state<Person | null>(null);
+  void signedInPerson()
+    .then((person) => (signedIn = person))
+    .catch(() => {});
+  const reviewAuthor = $derived.by<ReviewAuthor | null>(() => {
+    const name = signedIn?.name?.trim() || reviewerName;
+    return name ? { id: authorId(name), name } : null;
+  });
+  /** A one-line question for reviewing: the reviewer's name, a comment, a reply. */
+  let reviewPrompt = $state<{
+    titleKey: string;
+    placeholderKey?: string;
+    initial?: string;
+    onvalue: (value: string) => void;
+    /** Closed without an answer. */
+    oncancel?: () => void;
+  } | null>(null);
   let dirty = $state(false);
   let busy = $state(false);
   let result = $state<ipc.CompileResult | null>(null);
@@ -378,9 +508,9 @@
 
   /** What the first narrow pane offers: how to get around, then whatever was asked for. */
   const compactSideTabs = $derived<TabId[]>(
-    ["outline", "files", "search"].includes(compactSideTab)
-      ? ["outline", "files", "search"]
-      : ["outline", "files", "search", compactSideTab],
+    ["outline", "files"].includes(compactSideTab)
+      ? ["outline", "files"]
+      : ["outline", "files", compactSideTab],
   );
   /** Caret offset, so the outline can show where the reader is. */
   let cursor = $state(0);
@@ -404,7 +534,12 @@
   let openFolders = $state<Set<string>>(new Set());
 
   const fileTree = $derived(
-    buildTree(project?.files ?? [], fileFilters, project?.directories ?? []),
+    buildTree(
+      project?.files ?? [],
+      fileFilters,
+      project?.directories ?? [],
+      project?.ignoredDirectories ?? [],
+    ),
   );
   const fileRows = $derived(visibleRows(fileTree, openFolders));
 
@@ -538,7 +673,7 @@
   const filePresence = $derived.by(() => {
     const byFile = new Map<string, { colour: number; name: string }[]>();
     for (const peer of sessionPeers) {
-      if (!peer.file) continue;
+      if (!peer.file || peer.user.id === (session as Session | null)?.self.id) continue;
       byFile.set(peer.file, [
         ...(byFile.get(peer.file) ?? []),
         { colour: peer.colour + 1, name: peer.user.name || t("collab-someone") },
@@ -556,6 +691,67 @@
     return () => window.removeEventListener("beforeunload", ask);
   });
 
+  /**
+   * Somebody's agent writing into the paper from outside (a person's own
+   * Claude, through the papertool).
+   *
+   * Its write arrives through the folder, like any outside change, and so
+   * without a name or a place. The door says whose agent it is before and
+   * after the write; with that it is shown among those present while it
+   * works, and what it wrote is marked and scrolled to.
+   */
+  interface AgentAtWork {
+    login: string;
+    name: string;
+    path: string;
+    /** The file's text before the write, to find what changed. */
+    before: string | null;
+  }
+  let agentsAtWork = $state<AgentAtWork[]>([]);
+  /** What an agent has just written, in the buffer's offsets. */
+  let agentMarks = $state<CheckMark[]>([]);
+  let agentMarksTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function agentWrote(agent: { name: string; login: string; path: string; working: boolean }) {
+    const key = (each: AgentAtWork) => each.login === agent.login && each.path === agent.path;
+    if (agent.working) {
+      agentsAtWork = [
+        ...agentsAtWork.filter((each) => !key(each)),
+        { ...agent, before: session?.text(agent.path) ?? null },
+      ];
+      showNotice(t("collab-agent-working", { name: agent.name, file: agent.path }));
+      // An agent that never reports back does not stay in the bar for ever.
+      setTimeout(() => (agentsAtWork = agentsAtWork.filter((each) => !key(each))), 120_000);
+      return;
+    }
+    const started = agentsAtWork.find(key);
+    agentsAtWork = agentsAtWork.filter((each) => !key(each));
+    showNotice(t("collab-agent-wrote", { name: agent.name, file: agent.path }));
+    // The buffer takes the text in a moment after the session has it.
+    await tick();
+    const after = session?.text(agent.path) ?? null;
+    const changed =
+      started?.before !== null && started?.before !== undefined && after !== null
+        ? changedRange(started.before, after)
+        : null;
+    const span = fileSpan(agent.path);
+    if (!changed || !span) return;
+    const from = span.base + changed.from;
+    const to = Math.max(from, span.base + changed.to);
+    editorApi?.revealRange(from, from);
+    if (to > from) {
+      agentMarks = [
+        { from, to, severity: "agent", message: t("collab-agent-mark", { name: agent.name }) },
+      ];
+      clearTimeout(agentMarksTimer);
+      agentMarksTimer = setTimeout(() => (agentMarks = []), 20_000);
+    }
+  }
+
+  /** The others in the bar: each person once, without your own other tabs. */
+  // `session` is not state; reading the peers is what makes this re-run.
+  const barPeers = $derived(othersOnce(sessionPeers, (session as Session | null)?.self.id ?? ""));
+
   /** The session as the title bar draws it. */
   const collabBar = $derived<CollabBar | null>(
     sessionState === null
@@ -563,13 +759,23 @@
       : {
           state: sessionState,
           unsent: sessionUnsent,
-          people: sessionPeers.map((peer) => ({
-            name: peer.user.name || t("collab-someone"),
-            initials: initials(peer.user.name || t("collab-someone")),
-            colour: peer.colour + 1,
-            file: peer.file,
-            picture: peer.user.picture,
-          })),
+          people: [
+            ...barPeers.map((peer) => ({
+              name: peer.user.name || t("collab-someone"),
+              initials: initials(peer.user.name || t("collab-someone")),
+              colour: peer.colour + 1,
+              file: peer.file,
+              picture: peer.user.picture,
+            })),
+            // Agents at work, marked as such: "Claude of <person>".
+            ...agentsAtWork.map((agent) => ({
+              name: t("collab-agent-name", { name: agent.name }),
+              initials: "AI",
+              colour: 8,
+              file: agent.path,
+              picture: undefined,
+            })),
+          ],
         },
   );
 
@@ -592,7 +798,8 @@
    *
    * On, because a comment is something the author wrote. Off is for reading a
    * document that has been commented as heavily as one under review, where
-   * there is more `%` than prose and none of it reaches the PDF.
+   * there is more `%` than prose and none of it reaches the PDF. The margin of
+   * review comments beside the text goes with it: off means the text alone.
    */
   let comments = $state(true);
   /**
@@ -650,7 +857,70 @@
    * and it is the `.tex` (ADR-0004), so a co-author who writes `\author{}` by
    * hand and one who uses the ribbon are editing the same thing.
    */
-  const properties = $derived<Properties>(readProperties(docText));
+  /**
+   * The project's files as last read from disk, for what the document is
+   * (title, authors, date, language) when the open file does not say it.
+   * Re-read on opening and after saving, never on a keystroke.
+   */
+  let projectTexts = $state<ProjectFile[]>([]);
+  /** `[document]` from `yaz.toml`, the fallback for all four. */
+  let projectDocument = $state<DocumentFallback | null>(null);
+
+  async function loadProjectTexts() {
+    const open = project;
+    if (!open) {
+      projectTexts = [];
+      projectDocument = null;
+      return;
+    }
+    try {
+      const [files, settings] = await Promise.all([
+        readProject(open.entry, (path) => readText(open.root, path)),
+        ipc.getProjectSettings(open.root),
+      ]);
+      if (project?.root !== open.root) return;
+      projectTexts = files;
+      projectDocument = settings.document;
+    } catch {
+      // What the document is matters less than opening it.
+    }
+  }
+
+  /** Title, authors, date and language, from the whole project. */
+  const meta = $derived(
+    documentMeta(
+      withBuffer(projectTexts, { text: docText, file: currentFile, joined }),
+      projectDocument,
+    ),
+  );
+
+  const properties = $derived<Properties>({
+    ...readProperties(docText),
+    title: meta.title.value,
+    author: meta.author.value,
+    date: meta.date.value,
+    language: meta.language.value,
+  });
+
+  /** Why a field of the Document tab cannot be changed from here, if it cannot. */
+  function lockedHint(field: MetaField): string | undefined {
+    if (editableHere(field.source, currentFile, joined)) return undefined;
+    const source = field.source;
+    switch (source.kind) {
+      case "literal":
+        return t("meta-defined-in", { file: source.file ?? "" });
+      case "macro":
+        return t("meta-from-macro", {
+          file: source.definedIn ?? source.file ?? "",
+        });
+      case "several":
+        return t("meta-several-authors", { file: source.file ?? "" });
+      case "settings":
+        return t("meta-from-settings");
+      default:
+        return undefined;
+    }
+  }
   /**
    * The sheet's proportions, turned if the whole document is.
    *
@@ -860,6 +1130,20 @@
 
   let zoteroStatus = $state<ipc.ZoteroStatus | null>(null);
   let connectionsBusy = $state(false);
+
+  /**
+   * What yaz can be driven by, and what is driving it.
+   *
+   * Held rather than derived: the server is a live thing, and asking Rust each
+   * time the dialog rendered would put an IPC call in a reactive expression.
+   */
+  let mcp = $state<ipc.McpStatus>({
+    running: false,
+    address: null,
+    token: null,
+    tools: 0,
+    writeAllowed: false,
+  });
   let settingsOpen = $state(false);
   let settingsSection = $state<string | undefined>(undefined);
   let enginesLoaded = $state(false);
@@ -875,8 +1159,12 @@
   let vcsBackends = $state<ipc.VcsBackend[]>([]);
   let commits = $state<ipc.Commit[]>([]);
   let vcsBusy = $state(false);
-  /** Set while the commit-message prompt is open. */
-  let askingForMessage = $state(false);
+  /** The files that differ from the last version, for the History tab. */
+  let vcsChanges = $state<ipc.FileChange[]>([]);
+  /** Raised to open the History tab's form for a version. */
+  let composeRequest = $state(0);
+  /** Whom a version is saved as: the person signed in at a server. */
+  let versionAuthor = $state<Person | null>(null);
 
   /** Refresh version-control state and history for the open project. */
   async function refreshVcs() {
@@ -887,10 +1175,22 @@
     }
     try {
       vcs = await ipc.vcsStatus(project.root);
-      commits = vcs.enabled ? await ipc.vcsHistory(project.root) : [];
+      // A repository is read whether or not yaz records into it.
+      const readable = vcs.enabled || vcs.initialised;
+      [commits, vcsChanges] = readable
+        ? await Promise.all([ipc.vcsHistory(project.root), ipc.vcsChanges(project.root)])
+        : [[], []];
     } catch (error) {
       failure = describeError(error);
     }
+  }
+
+  /** Open the History tab with the form for a version. */
+  function startVersion() {
+    updateLayout(layoutTree.openTab(layout, "history"));
+    showTab("history");
+    void signedInPerson().then((person) => (versionAuthor = person));
+    void refreshVcs().then(() => composeRequest++);
   }
 
   /**
@@ -906,7 +1206,7 @@
       vcs = vcs?.enabled
         ? await ipc.vcsDisable(project.root)
         : await ipc.vcsEnable(project.root, vcs?.backend ?? "git");
-      commits = vcs.enabled ? await ipc.vcsHistory(project.root) : [];
+      await refreshVcs();
       showNotice(t(vcs.enabled ? "vcs-recording" : "vcs-not-recording"));
     } catch (error) {
       failure = describeError(error);
@@ -921,11 +1221,17 @@
    * `message` absent means "you describe it" — the backend generates one from
    * what changed. A message the author wrote is never overruled.
    */
-  async function recordVersion(message?: string) {
-    if (!project || !vcs?.enabled) return;
+  async function recordVersion(message?: string, paths?: string[]) {
+    if (!project || vcs?.keeper) return;
+    // Everything on save only where yaz records; chosen files wherever there
+    // is a repository.
+    if (!(paths ? vcs?.enabled || vcs?.initialised : vcs?.enabled)) return;
     vcsBusy = true;
     try {
-      const commit = await ipc.vcsCommit(project.root, message);
+      const author = versionAuthor
+        ? { name: versionAuthor.name, email: versionAuthor.email ?? "" }
+        : null;
+      const commit = await ipc.vcsCommit(project.root, message, paths, author);
       if (commit) {
         showNotice(t("vcs-committed", { id: commit.shortId }));
       }
@@ -935,6 +1241,132 @@
     } finally {
       vcsBusy = false;
     }
+  }
+
+  /**
+   * Whether the history lies over the editor: the open file as a version had
+   * it, with the versions beside it (ADR-0044).
+   */
+  let historyBeside = $state(false);
+
+  /**
+   * "Check paper": two checks by the papertool, each started on its own
+   * (paper connect v1): the formalities of the venue the paper is aimed at,
+   * and the paper against a style the writer picks. Shown beside the text and
+   * underlined in it. In memory only.
+   */
+  const IDLE = { state: "idle", result: null, failure: null } as const;
+  let paperCheckOpen = $state(false);
+  let formalRun = $state<Run<FormalitiesCheck>>(IDLE);
+  let styleRun = $state<Run<StyleResult[]>>(IDLE);
+  let checkAuthors = $state<Author[]>([]);
+  /** Whose style: `own`, `all`, or a co-author's login. */
+  let checkAgainst = $state("own");
+
+  /** Bring the folder up to date: what is checked is the folder. */
+  async function savedForCheck(): Promise<void> {
+    if (!(await save())) throw new Error(t("check-not-saved"));
+  }
+
+  async function runFormalities() {
+    if (!project) return;
+    paperCheckOpen = true;
+    formalRun = { state: "running", result: null, failure: null };
+    try {
+      await savedForCheck();
+      formalRun = {
+        state: "done",
+        result: await checkFormalities(project.root, project.entry, locale()),
+        failure: null,
+      };
+    } catch (error) {
+      formalRun = { state: "failed", result: null, failure: describeFailure(error) };
+    }
+  }
+
+  async function runStyle() {
+    if (!project) return;
+    paperCheckOpen = true;
+    styleRun = { state: "running", result: null, failure: null };
+    try {
+      await savedForCheck();
+      if (checkAuthors.length === 0) checkAuthors = await styleAuthors(project.root);
+      const own = checkAuthors.find((author) => author.own)?.login;
+      const authors =
+        checkAgainst === "all" ? null : checkAgainst === "own" ? (own ? [own] : null) : [checkAgainst];
+      styleRun = {
+        state: "done",
+        result: await checkStyle(project.root, project.entry, locale(), authors),
+        failure: null,
+      };
+    } catch (error) {
+      styleRun = { state: "failed", result: null, failure: describeFailure(error) };
+    }
+  }
+
+  function describeFailure(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  /** Open the panel on the style check, with the people to choose from. */
+  function openStyleCheck() {
+    paperCheckOpen = true;
+    if (project && checkAuthors.length === 0) {
+      void styleAuthors(project.root)
+        .then((found) => (checkAuthors = found))
+        .catch(() => {});
+    }
+    void runStyle();
+  }
+
+  // Another paper: the answers were about the last one.
+  $effect(() => {
+    void project?.root;
+    untrack(() => {
+      formalRun = IDLE;
+      styleRun = IDLE;
+      checkAuthors = [];
+      checkAgainst = "own";
+      paperCheckOpen = false;
+    });
+  });
+
+  /** The hits of both checks that are in the text on screen, as underlines. */
+  const checkMarksShown = $derived.by<CheckMark[]>(() => {
+    if (!paperCheckOpen) return [];
+    const hits = [
+      ...(formalRun.result?.hits ?? []),
+      ...(styleRun.result ?? []).flatMap((result) => result.hits),
+    ];
+    const marks: CheckMark[] = [];
+    for (const hit of hits) {
+      if (!hit.file || !hit.quote) continue;
+      const span = fileSpan(hit.file);
+      if (!span) continue;
+      const found = findQuote(docText, hit.quote, hit.line, span.base, span.end);
+      if (found) marks.push({ ...found, severity: hit.severity, message: hit.message });
+    }
+    return marks;
+  });
+
+  /** Go to the words a hit is about. */
+  async function goToHit(hit: Hit) {
+    if (!hit.file) return;
+    if (!fileSpan(hit.file)) await openFile(hit.file);
+    await tick();
+    const text = editorApi?.getText() ?? docText;
+    const span = fileSpan(hit.file);
+    const found = findQuote(text, hit.quote, hit.line, span?.base ?? 0, span?.end ?? text.length);
+    showTab("editor");
+    if (found) editorApi?.revealRange(found.from, found.to);
+    else if (hit.line) revealLine(hit.line, hit.file);
+  }
+
+  function openHistoryBeside() {
+    if (!project) return;
+    historyBeside = true;
+    showTab("editor");
+    void refreshVcs();
   }
 
   async function restoreVersion(commit: ipc.Commit) {
@@ -964,10 +1396,21 @@
    * location outside the project is reported rather than silently ignored:
    * more often than not it is a package, and knowing that is the answer.
    */
-  async function jumpToSource(page: number, x: number, y: number) {
+  async function jumpToSource(
+    page: number,
+    x: number,
+    y: number,
+    margin: number | null = null,
+  ) {
     const synctex = synctexFor(result, build);
-    if (!project || !synctex) return;
+    if (!project) return;
+    if (!synctex) {
+      // A PDF made elsewhere is shown, but nothing says where its words came from.
+      showNotice(t("synctex-pdf-not-own"));
+      return;
+    }
     try {
+      if (margin !== null && (await showCommentBeside(synctex, page, margin, y))) return;
       const found = await ipc.locateInSource(project.root, synctex, page, x, y);
       if (!found) return;
       if (!found.inProject) {
@@ -982,32 +1425,260 @@
   }
 
   /**
+   * A double-click on a word in the PDF: go to that word in the source, not
+   * only its line. SyncTeX names the line; the word is found near it by its
+   * neighbours (lib/pdf/words). When it cannot be found the line is shown,
+   * as for a single click.
+   */
+  async function jumpToWord(
+    page: number,
+    x: number,
+    y: number,
+    word: PdfWord | null,
+    margin: number | null = null,
+  ) {
+    const synctex = synctexFor(result, build);
+    if (!project) return;
+    if (!synctex) {
+      // A PDF made elsewhere is shown, but nothing says where its words came from.
+      showNotice(t("synctex-pdf-not-own"));
+      return;
+    }
+    try {
+      if (margin !== null && (await showCommentBeside(synctex, page, margin, y))) return;
+      const found = await ipc.locateInSource(project.root, synctex, page, x, y);
+      if (!found) return;
+      if (!found.inProject) {
+        showNotice(t("synctex-outside-project", { path: found.path }));
+        return;
+      }
+      if (found.path !== currentFile) await openFile(found.path);
+      const base = joined
+        ? ((liveSegments ?? []).find((segment) => segment.file === found.path)?.from ?? 0)
+        : 0;
+      const span = fileSpan(found.path);
+      const at = word ? findInSource(docText, found.line, word, base, span?.end) : null;
+      if (!at) {
+        revealLine(found.line, found.path);
+        return;
+      }
+      showTab("editor");
+      editorApi?.revealRange(at.from, at.to);
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /**
+   * Text selected in the PDF, taken back to the source: SyncTeX names the
+   * line its first word came from, the word is found near it, and the end is
+   * counted on from there through the selected words.
+   * Then it becomes a note for the agent, or a colleagues' comment.
+   */
+  async function pickFromPdf(pick: PdfPick, purpose: "agent" | "comment") {
+    const synctex = synctexFor(result, build);
+    const ends = pickEnds(pick);
+    if (!project || !synctex || !ends) return;
+    try {
+      const start = await ipc.locateInSource(
+        project.root,
+        synctex,
+        pick.start.page,
+        pick.start.x,
+        pick.start.y,
+      );
+      if (!start || !start.inProject) {
+        showNotice(t("pdf-pick-not-found"));
+        return;
+      }
+      if (!fileSpan(start.path)) await openFile(start.path);
+      await tick();
+      const text = editorApi?.getText() ?? docText;
+      const span = fileSpan(start.path);
+      const base = span?.base ?? 0;
+      let first: { from: number; to: number } | null = null;
+      let skipped = 0;
+      for (const [index, word] of ends.firsts.entries()) {
+        first = findInSource(text, start.line, word, base, span?.end);
+        if (first) {
+          skipped = index;
+          break;
+        }
+      }
+      if (!first) {
+        showNotice(t("pdf-pick-not-found"));
+        return;
+      }
+      const to = endInSource(text, first.from, pick.words.slice(skipped)) ?? first.to;
+      showTab("editor");
+      editorApi?.revealRange(first.from, to);
+      if (purpose === "agent") noteForRange(first.from, to);
+      else commentOnRange(first.from, to);
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /** The PDF pane, for showing a place in it. */
+  let pdfView = $state<{ reveal: (spot: ipc.PdfSpot, text?: string | null) => Promise<void> } | null>(null);
+
+  /**
+   * Forward search: show a selection of the source in the PDF, marking the
+   * selected word on its line.
+   */
+  async function showInPdf(from: number, to: number) {
+    const synctex = synctexFor(result, build);
+    if (!project || !synctex) {
+      showNotice(t("synctex-compile-first"));
+      return;
+    }
+    // Which file and line, counted the way revealLine counts them back.
+    let file = currentFile;
+    let base = 0;
+    if (joined && liveSegments) {
+      const at = locate(liveSegments, from);
+      if (at) {
+        file = at.file;
+        base = liveSegments.find((segment) => segment.file === at.file)?.from ?? 0;
+      }
+    }
+    if (!file) return;
+    const line = docText.slice(base, from).split("\n").length;
+    try {
+      const spot = await ipc.locateInPdf(project.root, synctex, file, line);
+      if (!spot) {
+        showNotice(t("synctex-not-in-pdf"));
+        return;
+      }
+      // Another PDF in the pane: back to the compile's own, which is the one
+      // the spot is in.
+      if (pdfFile !== null) {
+        const own = result?.pdfPath ?? build?.pdfPath;
+        if (own) {
+          pdfData = await ipc.readArtefact(own);
+          pdfFile = null;
+        }
+      }
+      showTab("pdf");
+      updateLayout(layoutTree.openBeside(layout, "pdf", "editor"));
+      await tick();
+      await pdfView?.reveal(spot, docText.slice(from, to));
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /**
    * Put the cursor on a line of the open document.
    *
    * Offsets rather than a line API because the buffer is the `.tex` in both
    * views (ADR-0004), so counting line breaks in the text the shell already
    * holds gives the same answer the editor would.
    */
+  /**
+   * Where a line of a file is in the buffer.
+   *
+   * Joined, the file's text is in pieces: wherever it reads another file in,
+   * that file's text stands between two of them. Lines are counted through
+   * the file's own pieces only, or every line after an `\\input` would be
+   * off by the length of what was read in.
+   */
+  function lineSpan(line: number, file?: string): { from: number; to: number } {
+    const lineEnd = (start: number) => {
+      const end = docText.indexOf("\n", start);
+      return { from: start, to: end === -1 ? docText.length : end };
+    };
+    const pieces =
+      joined && file
+        ? (liveSegments ?? [])
+            .filter((segment) => segment.file === file)
+            .sort((a, b) => a.fileFrom - b.fileFrom)
+        : [{ from: 0, to: docText.length }];
+    let left = line - 1;
+    let last = pieces[0]?.from ?? 0;
+    for (const piece of pieces) {
+      let start = piece.from;
+      while (left > 0) {
+        const next = docText.indexOf("\n", start);
+        if (next === -1 || next >= piece.to) break;
+        start = next + 1;
+        left -= 1;
+      }
+      last = start;
+      if (left === 0) return lineEnd(start);
+    }
+    return lineEnd(last);
+  }
+
+  /** The comment the review tab points at, by where its mark starts. */
+  let reviewFocus = $state<number | null>(null);
+
+  /** How far, in lines, a comment may be from the text beside its mark. */
+  const COMMENT_REACH = 6;
+
+  /**
+   * A click on a comment's mark in the PDF's margin. SyncTeX does not know
+   * where a margin mark came from (it records where TeX was reading when the
+   * page was put together), so the text at the mark's height is asked for
+   * instead, and the comment nearest to that line is the one meant. Marks
+   * that share a line are stacked, hence the second and third look a little
+   * further up.
+   */
+  async function showCommentBeside(
+    synctex: string,
+    page: number,
+    middle: number,
+    y: number,
+  ): Promise<boolean> {
+    if (!project || currentFormat !== "latex") return false;
+    for (const up of [0, 13, 26]) {
+      const found = await ipc.locateInSource(project.root, synctex, page, middle, y - up);
+      if (!found?.inProject) continue;
+      if (found.path !== currentFile) await openFile(found.path);
+      // The file as it is on its own: joined, a file it reads in stands in
+      // the middle of it and would count as lines between text and comment.
+      const pieces =
+        joined && liveSegments
+          ? liveSegments
+              .filter((segment) => segment.file === found.path)
+              .sort((a, b) => a.fileFrom - b.fileFrom)
+          : [{ from: 0, to: docText.length }];
+      const own = pieces.map((piece) => docText.slice(piece.from, piece.to)).join("");
+      let place = 0;
+      for (let line = 1; line < found.line; line += 1) {
+        const next = own.indexOf("\n", place);
+        if (next === -1) break;
+        place = next + 1;
+      }
+      const item = commentNear(own, reviewItems(own), place, COMMENT_REACH);
+      if (!item) continue;
+      const inBuffer = (offset: number) => {
+        let passed = 0;
+        for (const piece of pieces) {
+          const length = piece.to - piece.from;
+          if (offset <= passed + length) return piece.from + (offset - passed);
+          passed += length;
+        }
+        return docText.length;
+      };
+      const from = inBuffer(item.from);
+      showTab("editor");
+      editorApi?.revealRange(from, inBuffer(item.to));
+      reviewSection = "colleagues";
+      reviewFocus = from;
+      if (compact) showTab("review");
+      else if (!layoutTree.isOpen(layout, "review")) {
+        updateLayout(layoutTree.openTab(layout, "review"));
+      } else updateLayout(layoutTree.focusTab(layout, "review"));
+      return true;
+    }
+    return false;
+  }
+
   function revealLine(line: number, file?: string) {
     showTab("editor");
-    // Joined, a line number from elsewhere counts lines in *its own file* and
-    // the buffer holds all of them, so the file's own start has to be added
-    // back. Without this a click near the end of a chapter landed near the
-    // start of the document.
-    const base =
-      joined && file
-        ? ((liveSegments ?? []).find((segment) => segment.file === file)?.from ??
-          0)
-        : 0;
-
-    let start = base;
-    for (let current = 1; current < line; current += 1) {
-      const next = docText.indexOf("\n", start);
-      if (next === -1) break;
-      start = next + 1;
-    }
-    const end = docText.indexOf("\n", start);
-    editorApi?.revealRange(start, end === -1 ? docText.length : end);
+    const span = lineSpan(line, file);
+    editorApi?.revealRange(span.from, span.to);
   }
 
   /**
@@ -1043,6 +1714,7 @@
           showHidden: view.showHidden,
           showOther: view.showOther,
           showBuild: view.showBuild,
+          showIgnored: view.showIgnored ?? false,
         };
         ribbonOpen = view.ribbonOpen;
         ribbonHeight = view.ribbonHeight as RibbonHeight;
@@ -1159,6 +1831,11 @@
    * the shell's.
    */
   function changeProperty(key: keyof Properties, value: string) {
+    const field =
+      key === "title" || key === "author" || key === "date" || key === "language"
+        ? meta[key]
+        : null;
+    if (field && lockedHint(field) !== undefined) return;
     const edit = setProperty(docText, key, value);
     if (!edit) return;
     if (editorApi) {
@@ -1172,6 +1849,387 @@
     docText = docText.slice(0, edit.from) + edit.insert + docText.slice(edit.to);
     dirty = true;
   }
+
+  /** The reviewer, asking for a name the first time there is none. */
+  function withReviewer(then: (author: ReviewAuthor) => void) {
+    if (reviewAuthor) {
+      then(reviewAuthor);
+      return;
+    }
+    reviewPrompt = {
+      titleKey: "review-name-title",
+      placeholderKey: "review-name-placeholder",
+      onvalue: (value) => {
+        reviewerName = value;
+        try {
+          localStorage.setItem(REVIEWER_KEY, value);
+        } catch {
+          // Private browsing: asked again next time.
+        }
+        then({ id: authorId(value), name: value });
+      },
+    };
+  }
+
+  /**
+   * Make the document compile with review marks: `\usepackage{changes}` and
+   * the author's `\definechangesauthor`, in the buffer when it holds the
+   * preamble, else in the entry file.
+   */
+  async function ensureReviewPreamble(author: ReviewAuthor) {
+    await ensurePackage("changes");
+    const buffer = editorApi?.getText() ?? docText;
+    if (ownsPreamble(buffer)) {
+      const edit = requireAuthor(buffer, author);
+      if (edit && editorApi) editorApi.replaceRange(edit.from, edit.to, edit.insert);
+      return;
+    }
+    if (!project) return;
+    const open = project;
+    try {
+      const entry = await readText(open.root, open.entry);
+      const edit = requireAuthor(entry, author);
+      if (!edit) return;
+      const next = entry.slice(0, edit.from) + edit.insert + entry.slice(edit.to);
+      await writeText(open.root, open.entry, next);
+      entryText = next;
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /** Suggest changes, or edit directly. */
+  function toggleSuggesting() {
+    if (suggesting) {
+      suggesting = false;
+      showNotice(t("review-suggesting-off"));
+      return;
+    }
+    withReviewer((author) => {
+      suggesting = true;
+      showNotice(t("review-suggesting-on"));
+      void ensureReviewPreamble(author);
+    });
+  }
+
+  /**
+   * Ask for a note about a passage: in a card in the margin beside it, as in
+   * Overleaf, or in a box over the window where there is no margin.
+   */
+  function askNote(
+    range: { from: number; to: number } | null,
+    ask: { titleKey: string; placeholderKey?: string; onvalue: (value: string) => void },
+  ) {
+    if (range && editorComponent?.composeNote({ ...range, ...ask })) return;
+    reviewPrompt = ask;
+  }
+
+  /** Comment on the selection, or at the caret. */
+  function addComment() {
+    const range = editorComponent?.selectionNow() ?? { from: 0, to: 0 };
+    commentOnRange(range.from, range.to);
+  }
+
+  /** Comment on a stretch of the buffer. */
+  function commentOnRange(from: number, to: number) {
+    const range = { from, to };
+    withReviewer((author) => {
+      askNote(range, {
+        titleKey: "review-add-comment",
+        placeholderKey: "review-comment-placeholder",
+        onvalue: (note) => {
+          const text = editorApi?.getText() ?? docText;
+          reviewEdits([commentEdit(text, range.from, range.to, note, author)]);
+          void ensureReviewPreamble(author).then(commentsChanged, commentsChanged);
+        },
+      });
+    });
+  }
+
+  function replyTo(thread: ReviewThread) {
+    withReviewer((author) => {
+      askNote(thread.root, {
+        titleKey: "review-reply",
+        placeholderKey: "review-comment-placeholder",
+        onvalue: (note) => {
+          const fresh = freshThread(thread);
+          if (fresh) reviewEdits([replyEdit(fresh, note, author)]);
+          void ensureReviewPreamble(author).then(commentsChanged, commentsChanged);
+        },
+      });
+    });
+  }
+
+  function reviewEdits(edits: ReviewEdit[]) {
+    editorComponent?.reviewEdit(edits);
+  }
+
+  /** The same mark in the buffer as it is now, in case it moved. */
+  function freshItem(item: ReviewItem): ReviewItem | null {
+    const items = editorComponent?.reviewItemsNow() ?? [];
+    return (
+      items.find((i) => i.kind === item.kind && i.from === item.from && i.to === item.to) ??
+      null
+    );
+  }
+
+  function freshThread(thread: ReviewThread): ReviewThread | null {
+    const root = freshItem(thread.root);
+    if (!root) return null;
+    const text = editorApi?.getText() ?? docText;
+    return reviewRows(text, editorComponent?.reviewItemsNow() ?? []).find(
+      (row) => row.item.from === root.from,
+    )?.thread ?? null;
+  }
+
+  function decide(item: ReviewItem, accept: boolean) {
+    const fresh = freshItem(item);
+    if (!fresh) return;
+    const text = editorApi?.getText() ?? docText;
+    reviewEdits([accept ? acceptEdit(text, fresh) : rejectEdit(text, fresh)]);
+  }
+
+  function resolveThread(thread: ReviewThread) {
+    const fresh = freshThread(thread);
+    if (!fresh) return;
+    reviewEdits(resolveEdits(editorApi?.getText() ?? docText, fresh));
+    commentsChanged();
+  }
+
+  /**
+   * A comment was added, answered or resolved: save and compile, so the marks
+   * in the PDF's margin are the comments there are. Left a moment, for the
+   * edit to have reached the buffer the save reads.
+   */
+  function commentsChanged() {
+    setTimeout(() => void saveAndCompile(), 0);
+  }
+
+  function decideAll(accept: boolean) {
+    const text = editorApi?.getText() ?? docText;
+    reviewEdits(allEdits(text, editorComponent?.reviewItemsNow() ?? [], accept));
+  }
+
+  /** What the review tab lists: read from the text only while it is drawn. */
+  const reviewList = $derived.by(() => {
+    if (currentFormat !== "latex") {
+      return {
+        rows: [] as ReviewRow[],
+        agentRows: [] as ReviewRow[],
+        names: new Map<string, string>(),
+        colours: new Map<string, string>(),
+      };
+    }
+    const items = reviewItems(docText);
+    const rows = reviewRows(docText, items);
+    return {
+      // The colleagues' review leaves the agent's suggestions to its own half.
+      rows: rows.filter((row) => !isAgent(row.item)),
+      agentRows: rows.filter((row) => isAgent(row.item) && row.thread === null),
+      names: new Map([...authorsIn(entryText), ...authorsIn(docText)]),
+      colours: authorColours(items),
+    };
+  });
+
+  // ---------------------------------------------------------------------------
+  // Notes for the agent (ADR-0042)
+
+  let agentNotesNow = $state<ipc.AgentNotes | null>(null);
+  let reviewSection = $state<"colleagues" | "agent">("colleagues");
+  const aiMarksNow = $derived(currentFormat === "latex" ? aiMarks(docText) : []);
+  /** The agent's half shows once an agent is connected or notes exist. */
+  const agentPart = $derived(mcp.running || (agentNotesNow?.notes.length ?? 0) > 0);
+
+  async function loadAgentNotes() {
+    if (!project) {
+      agentNotesNow = null;
+      return;
+    }
+    try {
+      agentNotesNow = await ipc.agentNotes(project.root);
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  $effect(() => {
+    void project?.root;
+    void loadAgentNotes();
+  });
+
+  /** Keep "listening" honest while an agent is connected. */
+  $effect(() => {
+    if (!mcp.running) return;
+    const timer = setInterval(() => {
+      void ipc.mcpStatus().then((status) => (mcp = status)).catch(() => {});
+    }, 15000);
+    return () => clearInterval(timer);
+  });
+
+  /** Where a file's text is in the buffer: all of it, or its joined span. */
+  function fileSpan(file: string): { base: number; end: number } | null {
+    if (!joined) return file === currentFile ? { base: 0, end: docText.length } : null;
+    const parts = (liveSegments ?? []).filter((segment) => segment.file === file);
+    if (parts.length === 0) return null;
+    return {
+      base: Math.min(...parts.map((part) => part.from)),
+      end: Math.max(...parts.map((part) => part.to)),
+    };
+  }
+
+  /** Which file and line a buffer offset is in. */
+  function placeOf(offset: number): { file: string | null; base: number } {
+    if (joined && liveSegments) {
+      const at = locate(liveSegments, offset);
+      if (at) {
+        const base = liveSegments.find((segment) => segment.file === at.file)?.from ?? 0;
+        return { file: at.file, base };
+      }
+    }
+    return { file: currentFile, base: 0 };
+  }
+
+  /** Ask what the note says, and keep it. */
+  function writeAgentNote(
+    anchor: { file: string | null; quote: string; prefix: string; suffix: string; line: number | null },
+    range: { from: number; to: number } | null = null,
+  ) {
+    askNote(range, {
+      titleKey: anchor.quote ? "agent-note-title" : "agent-note-title-general",
+      placeholderKey: "agent-note-placeholder",
+      onvalue: (text) => {
+        const open = project;
+        if (!open) return;
+        void (async () => {
+          try {
+            const person = await signedInPerson().catch(() => null);
+            agentNotesNow = await ipc.agentNoteAdd(open.root, {
+              ...anchor,
+              text,
+              author: person?.name ?? null,
+            });
+            mcp = await ipc.mcpStatus().catch(() => mcp);
+            showNotice(
+              t(
+                agentNotesNow.delivery === "direct"
+                  ? mcp.listening
+                    ? "agent-note-sent-message"
+                    : "agent-note-sent-unheard"
+                  : "agent-note-kept",
+              ),
+            );
+          } catch (error) {
+            failure = describeError(error);
+          }
+        })();
+      },
+    });
+  }
+
+  /** A note about a stretch of the buffer. */
+  function noteForRange(from: number, to: number) {
+    const text = editorApi?.getText() ?? docText;
+    const { file, base } = placeOf(from);
+    writeAgentNote({ file, line: lineAt(text, from, base), ...anchorOf(text, from, to) }, { from, to });
+  }
+
+  /** A note about the paper as a whole. */
+  function noteForPaper() {
+    writeAgentNote({ file: null, line: null, quote: "", prefix: "", suffix: "" });
+  }
+
+  /** Where a note's text is in the buffer now, if it is there. */
+  function noteRange(note: ipc.AgentNote): { from: number; to: number } | null {
+    if (!note.file || !note.quote) return null;
+    const span = fileSpan(note.file);
+    if (!span) return null;
+    return findAnchor(editorApi?.getText() ?? docText, note, note.line, span.base, span.end);
+  }
+
+  async function goToNote(note: ipc.AgentNote) {
+    if (!note.file) return;
+    if (!fileSpan(note.file)) await openFile(note.file);
+    await tick();
+    const range = noteRange(note);
+    showTab("editor");
+    if (range) editorApi?.revealRange(range.from, range.to);
+    else if (note.line) revealLine(note.line, note.file);
+  }
+
+  async function agentNotesDo(change: (root: string) => Promise<ipc.AgentNotes>) {
+    if (!project) return;
+    try {
+      agentNotesNow = await change(project.root);
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  function decideAgent(item: ReviewItem, accept: boolean) {
+    const fresh = freshItem(item);
+    if (!fresh) return;
+    const text = editorApi?.getText() ?? docText;
+    reviewEdits([accept ? agentAcceptEdit(text, fresh) : rejectEdit(text, fresh)]);
+  }
+
+  function decideAllAgent(accept: boolean) {
+    const text = editorApi?.getText() ?? docText;
+    reviewEdits(agentAllEdits(text, editorComponent?.reviewItemsNow() ?? [], accept));
+  }
+
+  /**
+   * The agent's `suggest_change`, crossed over from Rust: written as a
+   * suggestion into the buffer when the file is in it, else into the file.
+   */
+  async function applyAgentSuggestion(args: {
+    find?: string;
+    replace?: string;
+    file?: string;
+    note_id?: string;
+  }): Promise<string> {
+    const open = project;
+    if (!open) throw new Refused("No project is open in yaz.");
+    const note = agentNotesNow?.notes.find((n) => n.id === args.note_id) ?? null;
+    const file = args.file || note?.file || currentFile;
+    if (!file) throw new Refused("Say which file: no note and no open file names one.");
+    const find = args.find ?? "";
+    const replace = args.replace ?? "";
+    const span = fileSpan(file);
+    if (span && editorComponent) {
+      const text = editorApi?.getText() ?? docText;
+      const near = note && note.file === file ? (noteRange(note)?.from ?? null) : null;
+      const edit = suggestionEdit(text, find, replace, near, span.base, span.end);
+      reviewEdits([edit]);
+      await ensureReviewPreamble(AGENT);
+      return `Suggested in ${file}; the author accepts or rejects it in yaz.`;
+    }
+    const text = await readText(open.root, file);
+    const edit = suggestionEdit(text, find, replace);
+    await writeText(open.root, file, text.slice(0, edit.from) + edit.insert + text.slice(edit.to));
+    await ensureReviewPreamble(AGENT);
+    return `Suggested in ${file} (not open in the editor); the author accepts or rejects it in yaz.`;
+  }
+
+  $effect(() => {
+    const stops: Promise<() => void>[] = [
+      listen("agent-notes://changed", () => void loadAgentNotes()),
+      listen<{ id: string; arguments: Record<string, string> }>("agent://suggest", (event) => {
+        const { id, arguments: args } = event.payload;
+        void applyAgentSuggestion(args).then(
+          (said) => ipc.mcpToolResult(id, said, null),
+          (error) =>
+            ipc.mcpToolResult(
+              id,
+              null,
+              error instanceof Refused ? error.message : describeError(error),
+            ),
+        );
+      }),
+    ];
+    return () => {
+      for (const stop of stops) void stop.then((unlisten) => unlisten());
+    };
+  });
 
   /**
    * Make sure the document loads a package a formatting edit needs.
@@ -1300,8 +2358,14 @@
       case "document.compile":
         void compile();
         return;
+      case "review.toggleSuggesting":
+        toggleSuggesting();
+        return;
+      case "review.comment":
+        addComment();
+        return;
       case "document.recordVersion":
-        askingForMessage = true;
+        startVersion();
         return;
       default:
         // Editor-scoped commands reach CodeMirror instead, and anything else
@@ -1384,6 +2448,13 @@
    * for room, so it is opened from View and then follows the cursor.
    */
   let detail = $state<Detail | null>(null);
+  /**
+   * What a plugin last asked to have described (`details.show`).
+   *
+   * A plugin's view is its own, so there is no row of ours to open it under:
+   * it is shown as a card over the corner of the window until it is closed.
+   */
+  let pluginDetail = $state<Detail | null>(null);
 
   /** Describe a citation for the Details tab. */
   function showCitationDetail(work: CitedWork) {
@@ -1702,10 +2773,30 @@
   function focusSearch(withReplace: boolean) {
     if (withReplace) replacing = true;
     titleBar?.focusSearch();
-    showTab("search");
-    if (!layoutTree.isOpen(layout, "search")) {
-      updateLayout(layoutTree.openTab(layout, "search"));
-    }
+    searchShown = true;
+  }
+
+  /**
+   * Whether the results hang open under the search box.
+   *
+   * They were a tab, opened beside the box that fills it: two places for one
+   * search, and a pane taken from the document to show a list the box could
+   * carry itself. Open while a search is being typed or walked, shut by a
+   * click anywhere else.
+   */
+  let searchShown = $state(false);
+  /** Which match Return last went to, counted over all files. */
+  let searchAt = $state(-1);
+
+  /** Return in the box: the next match, round and round. */
+  function nextMatch() {
+    const flat = searchResults.flatMap((group) =>
+      group.matches.map((match) => ({ file: group.file, match })),
+    );
+    if (flat.length === 0) return;
+    searchAt = (searchAt + 1) % flat.length;
+    const hit = flat[searchAt]!;
+    void goToMatch(hit.file, hit.match);
   }
 
   /** Go to a match, opening the file it is in when it is not the one open. */
@@ -1836,6 +2927,7 @@
       showHidden: fileFilters.showHidden,
       showOther: fileFilters.showOther,
       showBuild: fileFilters.showBuild,
+      showIgnored: fileFilters.showIgnored ?? false,
       ribbonOpen,
       ribbonHeight,
       ribbonVertical,
@@ -1946,6 +3038,19 @@
           disabled: !project,
           action: () => askNewFolder(null),
         },
+        {
+          labelKey: "files-upload",
+          icon: "upload" as const,
+          disabled: !project,
+          action: () => void uploadInto(null),
+        },
+        {
+          labelKey: "files-download-project",
+          icon: "download" as const,
+          disabled: !project,
+          separatorBefore: true,
+          action: () => void downloadProject(),
+        },
       ];
     }
 
@@ -1956,6 +3061,12 @@
           icon: "play" as const,
           disabled: !project || busy,
           action: () => void compile(),
+        },
+        {
+          labelKey: "pdf-download",
+          icon: "download" as const,
+          disabled: !pdfData,
+          action: () => void downloadPdf(),
         },
       ];
     }
@@ -2109,6 +3220,59 @@
   }
 
   /**
+   * Bring files from the person's machine into a folder: the one clicked, the
+   * folder of the file clicked, or the root — as for a new file. Picked from
+   * a file picker, or dropped on the list.
+   */
+  async function uploadInto(node: ProjectNode | null, given?: File[]) {
+    if (!project) return;
+    const root = project.root;
+    const files = given ?? (await pickFiles());
+    if (files.length === 0) return;
+    const folder = targetFolder(node);
+    try {
+      const { written, refused } = await uploadFiles(root, folder, files);
+      if (project?.root === root) await refreshProject();
+      if (folder) openFolders = new Set([...openFolders, folder]);
+      for (const { name, reason } of refused) {
+        showNotice(t(reason, { name }));
+      }
+      if (written.length > 0) {
+        showNotice(t("files-uploaded", { count: written.length }));
+      }
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /** Hand the PDF on screen to the person, as a download or a saved file. */
+  async function downloadPdf() {
+    if (!pdfData) return;
+    try {
+      await offerDownload(
+        pdfName(project?.entry ?? "", pdfFile),
+        pdfData,
+        "application/pdf",
+      );
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /** Hand the whole project to the person, as one zip. */
+  async function downloadProject() {
+    if (!project) return;
+    const root = project.root;
+    showNotice(t("files-packing"));
+    try {
+      const bytes = await ipc.projectArchive(root);
+      await offerDownload(archiveName(root), bytes, "application/zip");
+    } catch (error) {
+      failure = describeError(error);
+    }
+  }
+
+  /**
    * Carry out a deletion that has been confirmed.
    *
    * The Rust side sends it to the recycle bin rather than unlinking it, which
@@ -2173,6 +3337,11 @@
         icon: "folder-plus" as const,
         action: () => askNewFolder(node),
       },
+      {
+        labelKey: "files-upload",
+        icon: "upload" as const,
+        action: () => void uploadInto(node),
+      },
     );
 
     if (node) {
@@ -2204,10 +3373,15 @@
    * there is the usual reason — because closing it would throw away the two
    * answers it had just been given.
    */
-  async function createProject(parent: string, name: string, kind: DocumentKind) {
+  async function createProject(
+    parent: string,
+    name: string,
+    kind: DocumentKind,
+    numbered: boolean,
+  ) {
     newProjectFailure = null;
     try {
-      const info = await ipc.createProject(parent, name, kind);
+      const info = await ipc.createProject(parent, name, kind, numbered);
       makingProject = false;
       await adoptProject(info);
       showNotice(t("new-project-created", { name }));
@@ -2239,7 +3413,57 @@
    * problem worth having before it is a problem worth solving, and picking
    * between them is a setting nobody yet needs.
    */
-  const taskProvider = $derived(taskProviders[0] ?? null);
+  /**
+   * Which provider fills the tab: the first that is ready, in the order
+   * below. The papertool comes first, because where yaz is served by one the
+   * paper's tasks are already there and need no sign-in; anywhere else it is
+   * not ready and the next one is asked.
+   */
+  let taskProviderAt = $state(0);
+  /** Who "contributed" the provider that is core's own. */
+  const CORE_TASKS = "yaz";
+  const taskProvider = $derived(taskProviders[taskProviderAt] ?? taskProviders[0] ?? null);
+
+  /**
+   * The papertool this yaz is served by, for the open paper: one connection,
+   * with each of its services switched to "from the papertool" or "own".
+   * `null` on the desktop, behind any other server, and for a folder that is
+   * no paper of the person's.
+   */
+  let papertool = $state<Papertool | null>(null);
+  /** The services somebody switched to yaz's own. */
+  let ownChosen = $state<ServiceId[]>(ownServices());
+
+  $effect(() => {
+    const root = project?.root;
+    papertool = null;
+    if (!root) return;
+    // Asked again when the language changes: the state lines are the
+    // papertool's own text.
+    void askServices(root, locale()).then((found) => {
+      if (project?.root === root) papertool = found;
+    });
+  });
+
+  /** Whether a service is taken from the papertool: offered, and not switched off. */
+  function fromPapertool(id: ServiceId): boolean {
+    return (
+      (papertool?.services.some((each) => each.id === id && each.ready) ?? false) &&
+      !ownChosen.includes(id)
+    );
+  }
+
+  function switchService(id: ServiceId, toPapertool: boolean) {
+    ownChosen = toPapertool ? ownChosen.filter((each) => each !== id) : [...ownChosen, id];
+    storeOwnServices(ownChosen);
+    if (id === "tasks") void loadTasks();
+  }
+
+  /** Whether "Check paper" has anything to ask the papertool. */
+  const hasPapertool = $derived(
+    papertool !== null && (fromPapertool("formalities") || fromPapertool("styles")),
+  );
+
 
   /*
    * Re-read the tasks when the project changes.
@@ -2259,7 +3483,20 @@
 
   /** Read the link and the list it names. */
   async function loadTasks() {
-    const held = taskProvider;
+    if (project) {
+      // None ready: the first a person can sign in to, which is a plugin's.
+      let at = taskProviders.findIndex((each) => each.pluginId !== CORE_TASKS);
+      for (const [index, each] of taskProviders.entries()) {
+        // Switched to yaz's own: the papertool's list is not asked.
+        if (each.pluginId === CORE_TASKS && ownChosen.includes("tasks")) continue;
+        if (await each.provider.isReady().catch(() => false)) {
+          at = index;
+          break;
+        }
+      }
+      taskProviderAt = Math.max(0, at);
+    }
+    const held = taskProviders[taskProviderAt] ?? null;
     if (!project || !held) {
       tasks = [];
       taskProject = null;
@@ -2381,6 +3618,76 @@
     await loadTasks();
   }
 
+  /** Text as somebody reads it: without commands, braces and option lists. */
+  function plainWords(source: string): string {
+    return source
+      .replace(/%.*$/gm, "")
+      .replace(/\\[A-Za-z]*cite[A-Za-z]*\*?(?:\[[^\]]*\])*\{[^}]*\}/g, "")
+      .replace(/\\[A-Za-z]+\*?(?:\[[^\]]*\])*/g, "")
+      .replace(/\\(.)/g, "$1")
+      .replace(/[{}~]/g, " ")
+      .replace(/\s+/g, " ")
+      .replace(/ ([.,;:])/g, "$1")
+      .trim();
+  }
+
+  /** The selected words become a task in the paper's list. */
+  async function addSelectionAsTask() {
+    const range = editorComponent?.selectionNow();
+    const words = range
+      ? (editorApi?.getText() ?? docText).slice(range.from, range.to).replace(/\s+/g, " ").trim()
+      : "";
+    if (!words) {
+      showNotice(t("connections-tasks-nothing-selected"));
+      return;
+    }
+    // A task's name, not a paragraph and not LaTeX: the words without the
+    // commands around them, shortened, and shown to be changed before it is
+    // saved. It was saved at once, mark-up and all.
+    const plain = plainWords(words);
+    const proposed = plain.length > 120 ? `${plain.slice(0, 119)}…` : plain;
+    const title = await new Promise<string | null>((resolve) => {
+      reviewPrompt = {
+        titleKey: "connections-tasks-add-title",
+        initial: proposed,
+        onvalue: (value) => resolve(value),
+        oncancel: () => resolve(null),
+      };
+    });
+    if (!title) return;
+    // With the place it came from, where the list can keep one.
+    const text = editorApi?.getText() ?? docText;
+    const at = joined
+      ? liveSegments
+        ? locate(liveSegments, range!.from)
+        : null
+      : currentFile
+        ? { file: currentFile, offset: range!.from }
+        : null;
+    const held = taskProvider?.provider;
+    if (at && held && "createTaskAt" in held) {
+      const start = fileSpan(at.file)?.base ?? 0;
+      const line = text.slice(start, start + at.offset).split("\n").length;
+      tasksBusy = true;
+      try {
+        await (held as PapertoolTasks).createTaskAt(title, {
+          file: at.file,
+          line,
+          quote: words.slice(0, 500),
+        });
+        showNotice(t("connections-tasks-added"));
+      } catch (error) {
+        failure = describeError(error);
+      } finally {
+        tasksBusy = false;
+      }
+      await loadTasks();
+      return;
+    }
+    await addTask(title);
+    if (!failure) showNotice(t("connections-tasks-added"));
+  }
+
   /** Tick one off. */
   async function completeTask(task: Task) {
     const held = taskProvider;
@@ -2446,8 +3753,13 @@
    */
   const declaredBibs = $derived.by(() => {
     const found = declaredBibliographies(docText);
-    for (const name of declaredBibliographies(entryText)) {
-      if (!found.includes(name)) found.push(name);
+    // And from every file of the document: a paper kept as one file per
+    // section may name its bibliography in the last of them, which is neither
+    // the open file nor the entry file.
+    for (const text of [entryText, ...projectTexts.map((file) => file.text)]) {
+      for (const name of declaredBibliographies(text)) {
+        if (!found.includes(name)) found.push(name);
+      }
     }
     return found;
   });
@@ -2636,9 +3948,9 @@ ${entryText}`,
     outline: t("workspace-tab-outline"),
     citations: t("workspace-tab-citations"),
     tasks: t("workspace-tab-tasks"),
-    details: t("workspace-tab-details"),
     pdf: t("workspace-tab-pdf"),
     history: t("workspace-tab-history"),
+    review: t("workspace-tab-review"),
     ...Object.fromEntries(
       pluginViews.map((view) => [view.tab, t(view.titleKey)]),
     ),
@@ -2843,6 +4155,68 @@ ${entryText}`,
    * The only thing that starts a connection. Nothing probes on startup, so a
    * user who never cites never pays for Zotero being looked for.
    */
+  /**
+   * The connections this person uses.
+   *
+   * The Connections bar listed every connection yaz knows, set up or not: a
+   * Zotero that was never connected, a task service nobody signed in to, an
+   * Obsidian that does not exist yet. A bar is for doing things, and most of
+   * it was things that could not be done.
+   *
+   * So a connection is *added* (Settings → Connections) or it is not, and the
+   * bar shows the added ones. Kept in the browser's own storage and not in
+   * the settings file: on a server that file is everybody's, and which
+   * connections somebody uses is theirs.
+   */
+  type ConnectionId = "zotero" | "tasks" | "ai";
+  /** Where a source opens from the browser (Settings → Connections → Zotero). */
+  let zoteroOpensIn = $state<ipc.ZoteroTarget>(ipc.zoteroTarget());
+  const CONNECTIONS_KEY = "yaz.connections";
+
+  function storedConnections(): ConnectionId[] | null {
+    try {
+      const raw = localStorage.getItem(CONNECTIONS_KEY);
+      if (raw === null) return null;
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is ConnectionId =>
+            ["zotero", "tasks", "ai"].includes(id as string),
+          )
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** What was chosen; `null` until somebody chooses, and then see below. */
+  let chosenConnections = $state<ConnectionId[] | null>(storedConnections());
+
+  /**
+   * The added connections. Before anybody has chosen, the ones that are
+   * working: somebody whose Zotero already answers should not have to add it.
+   */
+  const connections = $derived<ReadonlySet<ConnectionId>>(
+    new Set(
+      chosenConnections ?? [
+        ...(zoteroStatus && zoteroStatus.source !== "none" ? (["zotero"] as const) : []),
+        ...(tasksReady ? (["tasks"] as const) : []),
+        ...(mcp.running ? (["ai"] as const) : []),
+      ],
+    ),
+  );
+
+  function setConnection(id: ConnectionId, on: boolean) {
+    const next = new Set(connections);
+    if (on) next.add(id);
+    else next.delete(id);
+    chosenConnections = [...next];
+    try {
+      localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(chosenConnections));
+    } catch {
+      /* Private browsing: the choice lasts as long as the page. */
+    }
+  }
+
   async function connectZotero() {
     connectionsBusy = true;
     try {
@@ -2894,13 +4268,75 @@ ${entryText}`,
     },
     showNotice,
     refreshTasks: () => void loadTasks(),
-    showDetail: (shown: Detail | null) => (detail = shown),
+    showDetail: (shown: Detail | null) => (pluginDetail = shown),
     // The same path the clipboard paste takes, so a picture from a plugin
     // lands where a pasted one does and is named the same way.
     saveImage: (bytes: Uint8Array, type: string) => savePastedImage(bytes, type),
+    // A plugin recording a version names the files the buffer is made of, so
+    // what is on disk has to be what is on screen first.
+    versionAuthor: () =>
+      versionAuthor
+        ? { name: versionAuthor.name, email: versionAuthor.email ?? "" }
+        : null,
+    saveDocument: async () => {
+      if (!project) return [];
+      if (joined) {
+        await save();
+        return [...joinedFiles.keys()];
+      }
+      if (!currentFile) return [];
+      if (dirty) {
+        await ipc.writeFile(project.root, currentFile, docText);
+        dirty = false;
+      }
+      return [currentFile];
+    },
+    openFile: (path: string) => openFile(path),
+    currentFile: () => currentFile ?? null,
+    isJoined: () => joined,
   });
 
   let commands = $state<ReturnType<PluginRuntime["availableCommands"]>>([]);
+
+  /** The right-click menu on a cited work, while it is open. */
+  let citationMenu = $state<{ x: number; y: number; items: MenuItem[] } | null>(
+    null,
+  );
+
+  /**
+   * What plugins offer for a cited work, asked when the menu opens.
+   *
+   * An action that cannot run right now is shown greyed out rather than left
+   * out, so "Show in Zotero" is still findable while Zotero is closed. A
+   * plugin whose availability check fails counts as unavailable, not as a
+   * menu that never opens.
+   */
+  async function openCitationMenu(key: string, x: number, y: number) {
+    const offered = runtime.citationActions;
+    if (offered.length === 0) return;
+    const items = await Promise.all(
+      offered.map(async ({ action }) => {
+        let available = true;
+        try {
+          available = (await action.isAvailable?.(key)) ?? true;
+        } catch {
+          available = false;
+        }
+        return {
+          labelKey: action.labelKey,
+          disabled: !available,
+          action: async () => {
+            try {
+              await action.run(key);
+            } catch (error) {
+              showNotice(String(error));
+            }
+          },
+        } satisfies MenuItem;
+      }),
+    );
+    citationMenu = { x, y, items };
+  }
 
   /**
    * Everything the palette can run: yaz's own commands and the plugins'.
@@ -3060,6 +4496,13 @@ ${entryText}`,
           : [{ labelKey: "menu-file-no-recent", disabled: true }],
     },
     {
+      labelKey: "files-download-project",
+      icon: "download" as const,
+      group: "group-project",
+      action: () => void downloadProject(),
+      disabled: !project,
+    },
+    {
       labelKey: "menu-file-close-project",
       icon: "close" as const,
       group: "group-project",
@@ -3151,6 +4594,8 @@ ${entryText}`,
           labelKey: "menu-view-line-breaks",
           icon: "wrap" as const,
           group: "group-editing",
+          // Only the preview draws this; in the source there is nothing to switch.
+          disabled: !richText,
           checked: lineBreaks,
           action: () => {
             lineBreaks = !lineBreaks;
@@ -3160,6 +4605,8 @@ ${entryText}`,
           labelKey: "menu-view-machinery",
           icon: "wrench" as const,
           group: "group-editing",
+          // Only the preview draws this; in the source there is nothing to switch.
+          disabled: !richText,
           checked: machinery,
           action: () => {
             machinery = !machinery;
@@ -3169,6 +4616,8 @@ ${entryText}`,
           labelKey: "menu-view-lock-tables",
           icon: "columns" as const,
           group: "group-editing",
+          // Only the preview draws this; in the source there is nothing to switch.
+          disabled: !richText,
           checked: tablesLocked,
           action: () => {
             tablesLocked = !tablesLocked;
@@ -3217,6 +4666,15 @@ ${entryText}`,
           checked: fileFilters.showBuild,
           action: () => {
             fileFilters = { ...fileFilters, showBuild: !fileFilters.showBuild };
+          },
+        },
+        {
+          labelKey: "files-show-ignored",
+          icon: "list" as const,
+          group: "group-files",
+          checked: fileFilters.showIgnored ?? false,
+          action: () => {
+            fileFilters = { ...fileFilters, showIgnored: !fileFilters.showIgnored };
           },
         },
         {
@@ -3281,11 +4739,10 @@ ${entryText}`,
                   "editor",
                   "pdf",
                   "outline",
-                  "search",
                   "citations",
                   "tasks",
-                  "details",
                   "history",
+                  "review",
                 ] as TabId[]
               ).map(
                 (tab) => ({ tab, labelKey: `workspace-tab-${tab}` }),
@@ -3322,80 +4779,184 @@ ${entryText}`,
       // one button for Zotero today is a section tomorrow.
       labelKey: "ribbon-connections",
       items: [
-        {
-          labelKey: zoteroStatus
-            ? "connections-reconnect-zotero"
-            : "connections-connect-zotero",
-          icon: "plug" as const,
-          group: "connections-zotero-group",
-          dot: health,
-          disabled: connectionsBusy,
-          action: connectZotero,
-        },
-        // What the *Zotero* plugin contributes, and only that. Its commands
-        // belong beside the connection they need — every one of them fails
-        // without it — but that reasoning is exactly why another plugin's
-        // commands do not belong here. This used to take every command from
-        // every plugin, so capturing a screenshot and adding a task both
-        // appeared under Zotero.
-        ...commandsOf(ZOTERO_PLUGIN_ID).map((command) => ({
-          labelKey: command.nameKey,
-          icon: "book" as const,
-          group: "connections-zotero-group",
-          action: () => runCommand(command.id),
-        })),
-        // The task service, beside the others. Connecting a paper to the
-        // things it is built from is one kind of work and belongs in one
-        // place — Settings keeps what is per install.
-        ...(taskProvider
+        // The papertool this yaz is served by: nothing to add or sign in to,
+        // so it is here whenever it is there.
+        // The paper itself, in the papertool: the large one, because it is
+        // where everything about the paper that is not its text lives. The
+        // checks are the functions beside it.
+        ...(papertool?.paper.url
           ? [
               {
-                // Per project: which list *this paper* uses. The sign-in is
-                // per install and lives in the plugin's own settings panel —
-                // one credential serves every paper, and asking for it here
-                // would be asking a project-shaped question about the machine.
-                labelKey: taskProject
-                  ? "connections-tasks-relink"
-                  : "connections-tasks-link",
-                icon: "calendar" as const,
-                group: "connections-tasks-group",
-                dot: (tasksReady
-                  ? taskProject
-                    ? "ok"
-                    : "unknown"
-                  : "error") as Health,
-                disabled: connectionsBusy || !tasksReady || !project,
-                action: () => void linkTasks(),
+                labelKey: "papertool-project",
+                icon: "folder" as const,
+                group: "connections-papertool-group",
+                // A named window: the papertool's tab is used again where
+                // this opened it before, and a new one otherwise.
+                action: () => void window.open(papertool!.paper.url!, "papertool"),
               },
-              // What the to-do plugin contributes, beside its own connection
-              // for the same reason Zotero's are beside Zotero's.
-              ...commandsOf(TODOIST_PLUGIN_ID).map((command) => ({
-                labelKey: command.nameKey,
-                icon: "calendar" as const,
-                group: "connections-tasks-group",
-                action: () => runCommand(command.id),
-              })),
-              // Said rather than left to be guessed from a disabled button:
-              // "sign in first" is a different problem from "no project open".
-              ...(tasksReady
-                ? []
-                : [
-                    {
-                      labelKey: "connections-tasks-sign-in-first",
-                      icon: "info" as const,
-                      group: "connections-tasks-group",
-                      action: () => showNotice(t("connections-tasks-sign-in-first")),
-                    },
-                  ]),
             ]
           : []),
+        ...(papertool && fromPapertool("formalities")
+          ? [
+              {
+                labelKey: "check-run-formalities",
+                icon: "check" as const,
+                group: "connections-papertool-group",
+                disabled: !project,
+                action: () => void runFormalities(),
+              },
+            ]
+          : []),
+        ...(papertool && fromPapertool("styles")
+          ? [
+              {
+                labelKey: "check-run-style",
+                icon: "pencil" as const,
+                group: "connections-papertool-group",
+                disabled: !project,
+                action: openStyleCheck,
+              },
+            ]
+          : []),
+        // Nothing added yet: one way in, and nothing that cannot be done.
+        ...(connections.size === 0 && !hasPapertool
+          ? [
+              {
+                labelKey: "connections-set-up",
+                icon: "plug" as const,
+                group: "connections-manage-group",
+                action: () => openSettings("connections"),
+              },
+            ]
+          : []),
+        // Zotero: what can be done with the library. Connecting, and what to
+        // do when it does not answer, is under Settings → Connections.
+        ...(connections.has("zotero")
+          ? [
+              ...commandsOf(ZOTERO_PLUGIN_ID)
+                // Reconnecting is for a connection that is lost. Beside one
+                // that stands it read as "something is wrong".
+                .filter((command) => !command.id.endsWith(".reconnect") || health !== "live")
+                .map((command) => ({
+                labelKey: command.nameKey,
+                icon: "book" as const,
+                group: "connections-zotero-group",
+                action: () => runCommand(command.id),
+              })),
+              ...(health === "off"
+                ? [
+                    {
+                      labelKey: "connections-zotero-not-answering",
+                      icon: "info" as const,
+                      group: "connections-zotero-group",
+                      action: () => openSettings("connections"),
+                    },
+                  ]
+                : []),
+            ]
+          : []),
+        // Tasks: the list, and what the task plugin offers.
+        ...(connections.has("tasks") && taskProvider
+          ? [
+              {
+                labelKey: "connections-tasks-open",
+                icon: "calendar" as const,
+                group: "connections-tasks-group",
+                action: () => {
+                  updateLayout(layoutTree.openTab(layout, "tasks"));
+                  showTab("tasks");
+                },
+              },
+              // Todoist's own commands only where Todoist is the list in
+              // use: signed in, and the tasks not taken from the papertool.
+              ...(taskProvider.pluginId === TODOIST_PLUGIN_ID && tasksReady
+                ? commandsOf(TODOIST_PLUGIN_ID).map((command) => ({
+                    labelKey: command.nameKey,
+                    icon: "calendar" as const,
+                    group: "connections-tasks-group",
+                    action: () => runCommand(command.id),
+                  }))
+                : []),
+              // The same for the papertool's list, which has no plug-in to
+              // offer it.
+              ...(taskProvider.pluginId === CORE_TASKS && tasksReady
+                ? [
+                    {
+                      labelKey: "connections-tasks-add-selection",
+                      icon: "calendar" as const,
+                      group: "connections-tasks-group",
+                      action: () => void addSelectionAsTask(),
+                    },
+                  ]
+                : []),
+            ]
+          : []),
+        // An AI agent working on this paper (ADR-0038). Core rather than a
+        // plugin's: the connection is yaz's own MCP server, and the rules an
+        // agent cannot get past — no \proofed, no writing without permission —
+        // are held in the Rust process. Both are switched per sitting, so
+        // both are things to do and stay here.
+        ...(connections.has("ai")
+          ? [
+              {
+                labelKey: mcp.running ? "connections-ai-disconnect" : "connections-ai-connect",
+                icon: "plug" as const,
+                group: "connections-ai-group",
+                dot: (mcp.running ? "live" : "off") as Health,
+                disabled: connectionsBusy || (!mcp.running && !project),
+                action: () => void switchAi(),
+              },
+              {
+                labelKey: mcp.writeAllowed
+                  ? "connections-ai-forbid-writing"
+                  : "connections-ai-allow-writing",
+                icon: "pencil" as const,
+                group: "connections-ai-group",
+                dot: (mcp.writeAllowed ? "live" : "off") as Health,
+                disabled: !mcp.running,
+                action: () => void switchAiWriting(),
+              },
+            ]
+          : []),
+        ...(connections.size > 0
+          ? [
+              {
+                labelKey: "connections-manage",
+                icon: "settings" as const,
+                group: "connections-manage-group",
+                action: () => openSettings("connections"),
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      // What the installed plugins offer that is not a connection. Their
+      // commands were only in the command palette, which is where a command is
+      // found by somebody who already knows its name.
+      labelKey: "ribbon-plugins",
+      items: [
+        ...plugins
+          .filter(
+            (plugin) =>
+              ![ZOTERO_PLUGIN_ID, TODOIST_PLUGIN_ID, LEARN_PLUGIN_ID].includes(plugin.id),
+            // The same two that Settings lists under Connections.
+          )
+          .flatMap((plugin) =>
+            commandsOf(plugin.id).map((command) => ({
+              labelKey: command.nameKey,
+              icon: "layers" as const,
+              // A plugin's name is its author's, not a message of ours: the
+              // ribbon shows a group title it has no message for as it is.
+              group: plugin.name,
+              action: () => runCommand(command.id),
+            })),
+          ),
         {
-          labelKey: "connections-obsidian",
-          icon: "folder" as const,
-          group: "connections-obsidian-group",
-          dot: "unknown" as const,
-          disabled: true,
-          action: notImplemented,
+          labelKey: "plugins-manage",
+          icon: "settings" as const,
+          group: "plugins-manage-group",
+          action: () => openSettings("plugins"),
         },
       ],
     },
@@ -3696,6 +5257,7 @@ ${entryText}`,
               labelKey: "ribbon-doc-title",
               icon: "heading" as const,
               value: properties.title,
+              locked: lockedHint(meta.title),
               onchange: (value: string) => changeProperty("title", value),
             },
             {
@@ -3703,6 +5265,7 @@ ${entryText}`,
               labelKey: "ribbon-doc-author",
               icon: "person" as const,
               value: properties.author,
+              locked: lockedHint(meta.author),
               onchange: (value: string) => changeProperty("author", value),
             },
             {
@@ -3710,6 +5273,7 @@ ${entryText}`,
               labelKey: "ribbon-doc-date",
               icon: "calendar" as const,
               choice: documentDate,
+              locked: lockedHint(meta.date),
               formatted:
                 documentDate.kind === "on"
                   ? formatDate(documentDate.iso, properties.language)
@@ -3727,6 +5291,7 @@ ${entryText}`,
               labelKey: "settings-document-locale",
               icon: "globe" as const,
               value: properties.language,
+              locked: lockedHint(meta.language),
               options: [
                 { value: "", label: t("status-language-unset") },
                 ...LANGUAGES.map((language) => ({
@@ -3735,6 +5300,59 @@ ${entryText}`,
                 })),
               ],
               onchange: (value: string) => changeProperty("language", value),
+            },
+          ],
+        },
+      ],
+    },
+    {
+      // Reviewing, where somebody who learnt Word or Overleaf looks for it.
+      id: "review",
+      labelKey: "ribbon-review",
+      groups: [
+        {
+          titleKey: "ribbon-review",
+          controls: [
+            {
+              kind: "action" as const,
+              labelKey: "review-suggesting",
+              icon: "suggest" as const,
+              checked: suggesting,
+              disabled: !canFormat,
+              onclick: toggleSuggesting,
+            },
+            {
+              kind: "action" as const,
+              labelKey: "review-add-comment",
+              icon: "comment" as const,
+              disabled: !canFormat,
+              onclick: addComment,
+            },
+            {
+              kind: "action" as const,
+              labelKey: "review-accept-all",
+              icon: "check" as const,
+              disabled: !canFormat,
+              onclick: () => decideAll(true),
+            },
+            {
+              kind: "action" as const,
+              labelKey: "review-reject-all",
+              icon: "close" as const,
+              disabled: !canFormat,
+              onclick: () => decideAll(false),
+            },
+            {
+              kind: "action" as const,
+              labelKey: "workspace-tab-review",
+              icon: "list" as const,
+              checked: layoutTree.isOpen(layout, "review"),
+              onclick: () => {
+                if (compact) showTab("review");
+                else if (!layoutTree.isOpen(layout, "review")) {
+                  updateLayout(layoutTree.openTab(layout, "review"));
+                }
+              },
             },
           ],
         },
@@ -3764,22 +5382,44 @@ ${entryText}`,
               checked: !showRich,
               onclick: () => (setRich(!showRich)),
             },
+            // The versions, beside the text they are versions of.
             {
               kind: "action" as const,
-              labelKey: vcs?.enabled ? "vcs-recording" : "vcs-enable",
-              icon: "branch" as const,
-              disabled: !project || vcsBusy,
-              checked: vcs?.enabled,
-              onclick: () => void toggleVcs(),
+              labelKey: "vcs-show-history",
+              icon: "clock" as const,
+              disabled: !project || !vcs?.initialised,
+              checked: historyBeside,
+              onclick: () =>
+                historyBeside ? (historyBeside = false) : openHistoryBeside(),
             },
+            // A repository needs no switch: its history is there to show.
+            // "Start recording" is for a folder that has none.
+            vcs?.initialised && !vcs.enabled
+              ? {
+                  kind: "action" as const,
+                  labelKey: "vcs-own-repository-short",
+                  icon: "branch" as const,
+                  disabled: true,
+                  onclick: () => {},
+                }
+              : {
+                  kind: "action" as const,
+                  labelKey: vcs?.enabled ? "vcs-recording" : "vcs-enable",
+                  icon: "branch" as const,
+                  disabled: !project || vcsBusy,
+                  checked: vcs?.enabled,
+                  onclick: () => void toggleVcs(),
+                },
             {
               kind: "action" as const,
               labelKey: "vcs-commit-with-message",
               icon: "clock" as const,
-              disabled: !vcs?.enabled || !vcs.dirty || vcsBusy,
-              onclick: () => {
-                askingForMessage = true;
-              },
+              disabled:
+                !(vcs?.enabled || vcs?.initialised) ||
+                Boolean(vcs?.keeper) ||
+                !vcs?.dirty ||
+                vcsBusy,
+              onclick: () => startVersion(),
             },
           ],
         },
@@ -3836,21 +5476,8 @@ ${entryText}`,
 
   const selectedEngineInfo = $derived(engines.find((e) => e.id === selectedEngine) ?? null);
 
-  /**
-   * What yaz can be driven by, and what is driving it.
-   *
-   * Held rather than derived: the server is a live thing, and asking Rust each
-   * time the dialog rendered would put an IPC call in a reactive expression.
-   */
-  let mcp = $state<ipc.McpStatus>({
-    running: false,
-    address: null,
-    token: null,
-    tools: 0,
-  });
 
   /** The bundled plugins, as Rust reported them at startup. */
-  let plugins = $state<ipc.CorePlugin[]>([]);
 
   /** What the last update check found, by plugin id. */
   let updateReport = $state<Record<string, string>>({});
@@ -3860,6 +5487,53 @@ ${entryText}`,
 
   /** A directory a plugin is being developed in, if the user picked one. */
   let developmentPlugin = $state<string | null>(null);
+
+  /**
+   * Connect or disconnect an AI agent for the open paper (ADR-0038).
+   *
+   * Connecting starts the MCP server and writes the paper folder's
+   * `.mcp.json`, so an agent started there (Claude Code) finds this window
+   * with no setup. Disconnecting takes writing away first, then the file, then
+   * the server — in that order, so there is no moment where an agent could
+   * still write but the author thinks it is gone.
+   */
+  async function switchAi(): Promise<void> {
+    connectionsBusy = true;
+    try {
+      if (mcp.running) {
+        mcp = await ipc.mcpSetWriteAllowed(false);
+        await ipc.mcpForgetClientConfig();
+        await switchMcp(false);
+        showNotice(t("connections-ai-disconnected"));
+      } else {
+        await switchMcp(true);
+        if (!mcp.running) return;
+        const file = await ipc.mcpWriteClientConfig();
+        showNotice(t("connections-ai-connected", { file }));
+      }
+    } catch (error) {
+      failure = String(error);
+    } finally {
+      connectionsBusy = false;
+    }
+  }
+
+  /** Connect from the Agent review, which only offers it while unconnected. */
+  async function connectAiFromReview(): Promise<void> {
+    if (!mcp.running) await switchAi();
+  }
+
+  /** Allow the connected agent to write marked text, or take that back. */
+  async function switchAiWriting(): Promise<void> {
+    try {
+      mcp = await ipc.mcpSetWriteAllowed(!mcp.writeAllowed);
+      showNotice(
+        t(mcp.writeAllowed ? "connections-ai-writing-allowed" : "connections-ai-writing-forbidden"),
+      );
+    } catch (error) {
+      failure = String(error);
+    }
+  }
 
   /** Switch the MCP server on or off, and remember what happened. */
   async function switchMcp(on: boolean): Promise<void> {
@@ -3941,6 +5615,23 @@ ${entryText}`,
    * project and then not touched, which is the definition of a setting rather
    * than a control.
    */
+  /** The plugins that are a connection, and so are set up under Connections. */
+  const CONNECTION_PLUGINS = [ZOTERO_PLUGIN_ID, TODOIST_PLUGIN_ID];
+
+  /** "Zotero plugin, version 1.2", for the connection a plugin provides. */
+  function versionNote(pluginId: string) {
+    const plugin = plugins.find((each) => each.id === pluginId);
+    return plugin
+      ? [
+          {
+            kind: "note" as const,
+            labelKey: "plugins-version",
+            text: t("connections-provided-by", { name: plugin.name, version: plugin.version }),
+          },
+        ]
+      : [];
+  }
+
   const settingsSections = $derived<Section[]>([
     {
       id: "formats",
@@ -4276,9 +5967,193 @@ ${entryText}`,
             },
           ],
         },
+      ],
+    },
+    {
+      id: "connections",
+      labelKey: "settings-section-connections",
+      glyph: "⇄",
+      groups: [
         {
-          titleKey: "mcp-title",
+          // One connection for everything the papertool already has for the
+          // paper. Each service is switched: from the papertool, or yaz's own.
+          titleKey: "connections-papertool-group",
+          fields: papertool
+            ? [
+                {
+                  kind: "note" as const,
+                  labelKey: "papertool-connected",
+                  text: t("papertool-connected", {
+                    name: papertool.user.name || papertool.user.login,
+                    paper: papertool.paper.title,
+                  }),
+                },
+                ...papertool.services.flatMap((service) => [
+                  // A switch only where switching changes what yaz does. The
+                  // literature is a file the papertool writes; yaz reads it
+                  // either way, so there it is said and not switched.
+                  ...(service.ready && ["tasks", "formalities", "styles"].includes(service.id)
+                    ? [
+                        {
+                          kind: "toggle" as const,
+                          labelKey: `papertool-service-${service.id}`,
+                          helpKey: `papertool-service-${service.id}-help`,
+                          value: fromPapertool(service.id),
+                          onchange: (on: boolean) => switchService(service.id, on),
+                        },
+                      ]
+                    : []),
+                  {
+                    kind: "note" as const,
+                    labelKey: `papertool-service-${service.id}`,
+                    text: service.ready
+                      ? service.state
+                      : t("papertool-service-not-ready", {
+                          service: t(`papertool-service-${service.id}`),
+                          state: service.state,
+                        }),
+                  },
+                  ...(service.settings
+                    ? [
+                        {
+                          kind: "button" as const,
+                          labelKey: `papertool-service-${service.id}`,
+                          actionKey: "papertool-open-settings",
+                          onclick: () =>
+                            void window.open(service.settings!, "_blank", "noopener"),
+                        },
+                      ]
+                    : []),
+                ]),
+              ]
+            : [{ kind: "note" as const, labelKey: "papertool-not-connected" }],
+        },
+        {
+          titleKey: "connections-zotero",
           fields: [
+            {
+              kind: "toggle" as const,
+              labelKey: "connections-use",
+              helpKey: "connections-use-zotero-help",
+              value: connections.has("zotero"),
+              onchange: (on: boolean) => setConnection("zotero", on),
+            },
+            // Where the detail behind the status is: which source is
+            // answering, where it was found, and what to do about it.
+            {
+              kind: "note" as const,
+              labelKey: zoteroStatus ? zoteroStatus.liveStatusKey : "connections-unknown",
+            },
+            ...(zoteroStatus ? [{ kind: "note" as const, labelKey: zoteroStatus.sourceKey }] : []),
+            ...(zoteroStatus?.liveStatusKey === "zotero-live-api-disabled"
+              ? [{ kind: "note" as const, labelKey: "zotero-live-api-disabled-help" }]
+              : []),
+            ...(zoteroStatus?.wasDemoted
+              ? [{ kind: "note" as const, labelKey: "zotero-demoted" }]
+              : []),
+            ...(zoteroStatus && !zoteroStatus.keysAreAuthoritative && zoteroStatus.source !== "none"
+              ? [{ kind: "note" as const, labelKey: "zotero-keys-generated" }]
+              : []),
+            // What the Zotero plugin asks for itself, which was a section of
+            // its own under "Installed plugins".
+            ...pluginPanels
+              .filter((panel) => panel.pluginId === ZOTERO_PLUGIN_ID)
+              .map((panel) => ({
+                kind: "panel" as const,
+                labelKey: panel.titleKey,
+                render: panel.render,
+              })),
+            ...versionNote(ZOTERO_PLUGIN_ID),
+            {
+              kind: "select" as const,
+              labelKey: "connections-zotero-target",
+              helpKey: "connections-zotero-target-help",
+              value: zoteroOpensIn,
+              options: (["reader", "web", "app"] as const).map((value) => ({
+                value,
+                label: t(`connections-zotero-target-${value}`),
+              })),
+              onchange: (value: string) => {
+                zoteroOpensIn = value as ipc.ZoteroTarget;
+                ipc.setZoteroTarget(zoteroOpensIn);
+              },
+            },
+            {
+              kind: "button" as const,
+              labelKey: "connections-zotero-check",
+              helpKey: "connections-zotero-check-help",
+              actionKey: connectionsBusy ? "connections-checking" : "connections-check",
+              onclick: () => void connectZotero(),
+            },
+          ],
+        },
+        // Taken from the papertool, the tasks need nothing set up here.
+        ...(fromPapertool("tasks") ? [] : [{
+          titleKey: "connections-tasks-group",
+          fields: [
+            {
+              kind: "toggle" as const,
+              labelKey: "connections-use",
+              helpKey: "connections-use-tasks-help",
+              value: connections.has("tasks"),
+              onchange: (on: boolean) => setConnection("tasks", on),
+            },
+            {
+              kind: "note" as const,
+              labelKey: "connections-tasks-status",
+              text: !taskProvider
+                ? t("connections-tasks-none")
+                : !tasksReady
+                  ? t("connections-tasks-signed-out", {
+                      service: t(taskProvider.provider.nameKey),
+                    })
+                  : taskProject
+                    ? t("connections-tasks-linked", {
+                        service: t(taskProvider.provider.nameKey),
+                        list: taskProject.name,
+                      })
+                    : t("connections-tasks-unlinked", {
+                        service: t(taskProvider.provider.nameKey),
+                      }),
+            },
+            // The service's own sign-in, which was a section of its plugin's.
+            ...pluginPanels
+              .filter((panel) => panel.pluginId === TODOIST_PLUGIN_ID)
+              .map((panel) => ({
+                kind: "panel" as const,
+                labelKey: panel.titleKey,
+                render: panel.render,
+              })),
+            // Where the paper is the list there is none to choose.
+            ...versionNote(TODOIST_PLUGIN_ID),
+            ...(taskProvider && taskProvider.pluginId !== CORE_TASKS && tasksReady && project
+              ? [
+                  {
+                    kind: "button" as const,
+                    labelKey: "connections-tasks-list",
+                    helpKey: "connections-tasks-list-help",
+                    actionKey: taskProject
+                      ? "connections-tasks-relink"
+                      : "connections-tasks-link",
+                    onclick: () => {
+                      settingsOpen = false;
+                      void linkTasks();
+                    },
+                  },
+                ]
+              : []),
+          ],
+        }]),
+        {
+          titleKey: "connections-ai-group",
+          fields: [
+            {
+              kind: "toggle" as const,
+              labelKey: "connections-use",
+              helpKey: "connections-use-ai-help",
+              value: connections.has("ai"),
+              onchange: (on: boolean) => setConnection("ai", on),
+            },
             {
               kind: "toggle" as const,
               labelKey: "mcp-enabled",
@@ -4308,40 +6183,11 @@ ${entryText}`,
               labelKey: "mcp-tools",
               text: t("mcp-tools", { count: String(mcp.tools) }),
             },
-          ],
-        },
-      ],
-    },
-    {
-      id: "connections",
-      labelKey: "settings-section-connections",
-      glyph: "⇄",
-      groups: [
-        {
-          titleKey: "connections-zotero",
-          // Notes rather than controls: connecting is a menu action, and this
-          // is where the detail behind the status light lives — which source is
-          // answering, where it was found, and what to do about it.
-          fields: [
-            {
-              kind: "note",
-              labelKey: zoteroStatus ? zoteroStatus.liveStatusKey : "connections-unknown",
-            },
-            ...(zoteroStatus ? [{ kind: "note" as const, labelKey: zoteroStatus.sourceKey }] : []),
-            ...(zoteroStatus?.liveStatusKey === "zotero-live-api-disabled"
-              ? [{ kind: "note" as const, labelKey: "zotero-live-api-disabled-help" }]
-              : []),
-            ...(zoteroStatus?.wasDemoted
-              ? [{ kind: "note" as const, labelKey: "zotero-demoted" }]
-              : []),
-            ...(zoteroStatus && !zoteroStatus.keysAreAuthoritative && zoteroStatus.source !== "none"
-              ? [{ kind: "note" as const, labelKey: "zotero-keys-generated" }]
-              : []),
-          ],
+                    ],
         },
         {
           titleKey: "connections-obsidian",
-          fields: [{ kind: "note", labelKey: "connections-not-configured" }],
+          fields: [{ kind: "note" as const, labelKey: "connections-obsidian-later" }],
         },
       ],
     },
@@ -4356,7 +6202,12 @@ ${entryText}`,
      * Named with the plugin's own name rather than a message key, because a
      * plugin's name is its author's and is not ours to translate.
      */
-    ...plugins.map((plugin, index) => ({
+    ...plugins
+      // A plugin that *is* a connection is under Connections, whole: its
+      // sign-in, its version. Listed here as well it was in two places, and
+      // which of the two to open for what was anybody's guess.
+      .filter((plugin) => !CONNECTION_PLUGINS.includes(plugin.id))
+      .map((plugin, index) => ({
       id: `plugin:${plugin.id}`,
       // Required by the shape and unused where `label` is set; it is what a
       // plugin with no name at all would fall back to.
@@ -4532,6 +6383,7 @@ ${entryText}`,
         "com.yaz.learn": LearnPlugin,
         "com.yaz.latex-packages": LatexPackagesPlugin,
         "com.yaz.todoist": TodoistPlugin,
+        "com.yaz.ai": AiWritingPlugin,
       })
       .then(() => {
         // What the plugins offered, handed to the registry once they have all
@@ -4570,9 +6422,18 @@ ${entryText}`,
         pluginViews = [...runtime.views];
         dropTakers = [...runtime.dropHandlers];
         pluginPanels = [...runtime.settingsPanels];
-        taskProviders = [...runtime.taskProviders];
+        taskProviders = [
+          { pluginId: CORE_TASKS, provider: papertoolTasks(() => project?.root ?? null) },
+          ...runtime.taskProviders,
+        ];
         void loadTasks();
         refreshCommands();
+        // Ask once whether Zotero answers, quietly: the Connections bar shows
+        // what works, and until this nothing knew before the first click.
+        void ipc
+          .zoteroStatus(ZOTERO_PLUGIN_ID)
+          .then((status) => (zoteroStatus ??= status))
+          .catch(() => {});
       })
       .catch((error) => {
         failure = describeError(error);
@@ -4589,8 +6450,32 @@ ${entryText}`,
     }
   }
 
+  /**
+   * Where a folder picker for a project starts: beside the project open now,
+   * else beside the one opened last — so the papers folder, not wherever yaz
+   * was started from.
+   */
+  async function projectStartFolder(): Promise<{ defaultPath?: string }> {
+    let root = project?.root;
+    if (!root) {
+      try {
+        root = (await ipc.recentProjects())[0]?.root;
+      } catch {
+        root = undefined;
+      }
+    }
+    if (!root) return {};
+    const trimmed = root.replace(/[\\/]+$/, "");
+    const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+    return { defaultPath: cut > 0 ? trimmed.slice(0, cut) : trimmed };
+  }
+
   async function chooseProject() {
-    const picked = await open({ directory: true, multiple: false });
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      ...(await projectStartFolder()),
+    });
     if (typeof picked !== "string") return;
     await openProjectAt(picked);
   }
@@ -4649,6 +6534,7 @@ ${entryText}`,
       void showExistingBuild(info.root);
       await startSession(info.root);
       await openFile(info.entry);
+      void loadProjectTexts();
 
       // A document that is several files opens as several files joined.
       //
@@ -4659,6 +6545,33 @@ ${entryText}`,
       // nothing, which is why the condition is the document's and not a
       // setting. Amends ADR-0020, which had this off for everyone.
       if (hasIncludes(docText)) await join();
+      void warmUp(info.root);
+  }
+
+  /**
+   * Compile once in the background when a project opens, so the first compile
+   * somebody asks for is a quick one.
+   *
+   * The first compile in a server process loads the engine and costs about
+   * ten times what every later one does. Nothing about it is shown: no busy
+   * state, no switch to the PDF tab, no failure. A compile asked for meanwhile
+   * waits for it (one compile per folder at a time) and is then the quick one.
+   * Only the PDF follows, and only if nobody has compiled in between.
+   */
+  async function warmUp(root: string) {
+    if (await ipc.compileIsWarm(root).catch(() => true)) return;
+    const before = ownCompileAt;
+    try {
+      const outcome = await ipc.compile(root);
+      if (project?.root !== root || ownCompileAt !== before || busy) return;
+      if (outcome.succeeded && outcome.pdfPath && !pdfFile) {
+        result = outcome;
+        build = null;
+        pdfData = await ipc.readArtefact(outcome.pdfPath);
+      }
+    } catch {
+      // Only a head start; the compile somebody asks for reports its own.
+    }
   }
 
   /**
@@ -4700,6 +6613,7 @@ ${entryText}`,
     });
     opened.onFolder = (report) => void folderChanged(report);
     opened.onCompiled = (succeeded) => void othersCompiled(succeeded);
+    opened.onAgent = (agent) => void agentWrote(agent);
     collabExtension = [
       collabBinding(opened, {
         restitch: rebuildFromSession,
@@ -4716,8 +6630,21 @@ ${entryText}`,
       remoteCarets(opened, () => t("collab-someone")),
     ];
     if (!(await opened.whenReady(5000))) {
-      failure = t("collab-session-failed", {
+      const said = t("collab-session-failed", {
         reason: opened.reason ? t(opened.reason) : t("error-collab-unavailable"),
+      });
+      failure = said;
+      // Five seconds is a guess, and a host that has just started reads every
+      // text file of the folder first; a large one (thousands of data files)
+      // takes longer. When it does arrive, the page takes it up as if it had
+      // been on time: the message goes and the open file is opened again,
+      // this time as the shared, editable text, as after a host restart.
+      void opened.whenReady(120_000).then(async (ready) => {
+        if (!ready || session !== opened) return;
+        if (failure === said) failure = null;
+        sessionGeneration += 1;
+        if (joined) stitchFromSession();
+        else if (currentFile) await openFile(currentFile);
       });
     }
   }
@@ -4796,7 +6723,7 @@ ${entryText}`,
 
   /** Go to where somebody else's caret is. */
   async function goToPerson(index: number) {
-    const peer = sessionPeers[index];
+    const peer = barPeers[index];
     if (!session || !peer?.file) return;
     const at = session.caretOf(peer.clientId);
     await openFile(peer.file);
@@ -4952,13 +6879,36 @@ ${entryText}`,
     // In a session the texts are already everybody's; out of one, the files
     // are written first.
     if (!session) await save();
+    // The one file's text is read *before* the mode is left, and put in with
+    // it. Leaving first and reading after told the editor "this is now
+    // abstract.tex" while the buffer still held the whole paper: it showed
+    // the joined text under one file's name, and every jump from the PDF
+    // landed at that file's offsets in the wrong text.
+    const target = project ? (currentFile ?? project.entry) : null;
+    let text: string | null = null;
+    if (project && target) {
+      try {
+        text = await readText(project.root, target);
+      } catch {
+        text = null;
+      }
+    }
     joined = false;
     joinedSegments = null;
     liveSegments = null;
     joinedFiles = new Map();
     joinedDirty = new Set();
     joinedMissing = [];
-    if (project) await openFile(currentFile ?? project.entry);
+    if (text !== null && target) {
+      docText = text;
+      currentFile = target;
+      dirty = false;
+    } else if (project) {
+      // Could not be read: say so the way opening a file does. The name is
+      // dropped first, so that what opens next counts as a new document.
+      currentFile = null;
+      await openFile(target ?? project.entry);
+    }
   }
 
   function toggleJoined() {
@@ -5091,7 +7041,7 @@ ${entryText}`,
       if (own) build = own;
       pdfFile = own ? null : relativePath;
       pdfPages = null;
-      updateLayout(layoutTree.focusTab(layout, "pdf"));
+      updateLayout(layoutTree.openBeside(layout, "pdf", "editor"));
       showTab("pdf");
     } catch (error) {
       failure = describeError(error);
@@ -5183,7 +7133,9 @@ ${entryText}`,
         failure = t("collab-flush-failed", { error: describeError(error) });
         return false;
       }
-      if (vcs?.enabled) await recordVersion();
+      void loadProjectTexts();
+      if (vcs?.enabled && !vcs.keeper) await recordVersion();
+      else if (vcs?.initialised) void refreshVcs();
       return true;
     }
 
@@ -5203,23 +7155,38 @@ ${entryText}`,
       }
       joinedDirty = new Set();
       dirty = false;
-      if (vcs?.enabled) await recordVersion();
+      void loadProjectTexts();
+      if (vcs?.enabled && !vcs.keeper) await recordVersion();
+      else if (vcs?.initialised) void refreshVcs();
       return true;
     }
 
     if (!currentFile || !dirty) return true;
     await writeText(project.root, currentFile, docText);
     dirty = false;
+    void loadProjectTexts();
     // Recording is part of saving when it is switched on. A save with no edits
     // records nothing, so this does not fill the history with empty versions.
-    if (vcs?.enabled) await recordVersion();
+    if (vcs?.enabled && !vcs.keeper) await recordVersion();
+    else if (vcs?.initialised) void refreshVcs();
     return true;
   }
+
+  /** Whether the compile running now first fetches the TeX files. */
+  let fetching = $state(false);
+  /** Seconds the compile running now has taken so far. */
+  let compileSeconds = $state(0);
 
   async function compile() {
     if (!project || busy) return;
     busy = true;
     failure = null;
+    compileSeconds = 0;
+    fetching = await ipc.compileFetchesFirst().catch(() => false);
+    const started = Date.now();
+    const ticking = setInterval(() => {
+      compileSeconds = Math.round((Date.now() - started) / 1000);
+    }, 1000);
     try {
       // Not against a folder that was not brought up to date: a compile of
       // somebody's typing the folder has not got would show text nobody sees.
@@ -5236,13 +7203,46 @@ ${entryText}`,
       // follow — whatever was being read before.
       pdfFile = null;
       // On a narrow screen the PDF is a swipe away and out of sight, and the
-      // reason to compile was to look at it.
-      if (pdfData) showTab("pdf");
+      // reason to compile was to look at it. On a wide one, beside the text
+      // if no pane shows it.
+      if (pdfData) {
+        showTab("pdf");
+        updateLayout(layoutTree.openBeside(layout, "pdf", "editor"));
+      }
     } catch (error) {
       failure = describeError(error);
     } finally {
+      clearInterval(ticking);
       busy = false;
+      if (compileAgain) {
+        compileAgain = false;
+        void compile();
+      }
     }
+  }
+
+  /** A Ctrl+S that came while a compile was running: compile once more after. */
+  let compileAgain = false;
+
+  /**
+   * What Ctrl+S does: save, and for a LaTeX document compile too.
+   *
+   * Saving is the moment somebody wants to see what they wrote on the page, so
+   * the PDF follows it rather than waiting for a second keystroke. A compile
+   * saves first anyway, so this is the compile alone. One already running is
+   * not interrupted: this saves now and compiles once more when it is done,
+   * so the PDF ends up showing the last save and not the one before it.
+   */
+  async function saveAndCompile(): Promise<boolean> {
+    if (!project) return true;
+    const latex = joined || !currentFile || /\.(tex|bib|sty|cls|bst)$/i.test(currentFile);
+    if (!latex) return save();
+    if (busy) {
+      compileAgain = true;
+      return save();
+    }
+    await compile();
+    return true;
   }
 </script>
 
@@ -5251,12 +7251,81 @@ ${entryText}`,
   the preview keep the props they already had and the workspace stays ignorant
   of what a tab actually is.
 -->
+{#snippet searchResultsSnippet()}
+  <Search
+    query={search}
+    results={searchResults}
+    busy={searchBusy}
+    capped={searchCapped}
+    onnavigate={(file, match) => void goToMatch(file, match)}
+  />
+{/snippet}
+
+{#snippet agentSnippet()}
+  <AgentReview
+    notes={agentNotesNow}
+    connected={mcp.running}
+    listening={mcp.listening === true}
+    writeAllowed={mcp.writeAllowed}
+    rows={reviewList.agentRows}
+    marks={aiMarksNow}
+    ondelivery={(delivery) => void agentNotesDo((root) => ipc.agentNotesDelivery(root, delivery))}
+    onsend={() =>
+      void agentNotesDo((root) => ipc.agentNotesSend(root))
+        .then(async () => (mcp = await ipc.mcpStatus().catch(() => mcp)))
+        .then(() =>
+        showNotice(t(mcp.listening ? "agent-notes-sent" : "agent-note-sent-unheard")),
+      )}
+    onnew={() => {
+      const range = editorComponent?.selectionNow();
+      if (range && range.to > range.from) noteForRange(range.from, range.to);
+      else noteForPaper();
+    }}
+    ongonote={(note) => void goToNote(note)}
+    ondone={(note, done) =>
+      void agentNotesDo((root) =>
+        ipc.agentNoteSet(root, note.id, { status: done ? "done" : note.answer ? "answered" : "sent" }),
+      )}
+    onremove={(note) => void agentNotesDo((root) => ipc.agentNoteRemove(root, note.id))}
+    onaccept={(item) => decideAgent(item, true)}
+    onreject={(item) => decideAgent(item, false)}
+    onall={decideAllAgent}
+    ongo={(offset) => {
+      showTab("editor");
+      editorComponent?.goToOffset(offset);
+    }}
+    onconnect={() => void connectAiFromReview()}
+  />
+{/snippet}
+
 {#snippet tabContent(tab: TabId)}
   {#if tab === "editor"}
+    {#if historyBeside && project}
+      <HistoryBeside
+        root={project.root}
+        {commits}
+        file={currentFile}
+        canRestore={Boolean(vcs?.initialised)}
+        onclose={() => (historyBeside = false)}
+        onrestoreproject={(commit) => {
+          historyBeside = false;
+          void restoreVersion(commit);
+        }}
+        onrestored={async (path) => {
+          historyBeside = false;
+          showNotice(t("history-file-restored", { file: path }));
+          // The file on disk changed underneath the editor, so re-read it.
+          if (currentFile) await openFile(currentFile);
+          await refreshVcs();
+        }}
+        onerror={(error) => (failure = describeError(error))}
+      />
+    {/if}
     {#if currentFile && EditorComponent}
       <EditorComponent
         doc={docText}
         docId={editorDocId}
+        checks={[...checkMarksShown, ...agentMarks]}
         {vimMode}
         segments={joinedSegments}
         collab={collabExtension}
@@ -5272,7 +7341,10 @@ ${entryText}`,
           // text, and the editor says where the map is.
           if (joined && !session) recordJoinedChanges(changes);
         }}
-        onSave={save}
+        onSave={saveAndCompile}
+        onShowInPdf={synctexFor(result, build) ? (from, to) => void showInPdf(from, to) : undefined}
+        onComment={canFormat ? (from, to) => commentOnRange(from, to) : undefined}
+        onNoteForAgent={project ? (from, to) => noteForRange(from, to) : undefined}
         rich={showRich && previewable}
         {formatPreview}
         {numbering}
@@ -5312,6 +7384,8 @@ ${entryText}`,
         latex={currentFormat === "latex"}
         onPasteImage={currentFormat === "latex" ? savePastedImage : undefined}
         onRequirePackage={(name) => void ensurePackage(name)}
+        reviewing={{ suggesting, author: reviewAuthor }}
+        onReply={replyTo}
       />
     {:else if currentFile}
       <p class="empty">{t("editor-loading")}</p>
@@ -5332,6 +7406,7 @@ ${entryText}`,
         ontoggle={toggleFolder}
         onopen={openFile}
         oncontext={(node, x, y) => (fileMenu = { node, x, y })}
+        ondropfiles={(node, files) => void uploadInto(node, files)}
         presence={filePresence}
       />
     {/if}
@@ -5341,28 +7416,26 @@ ${entryText}`,
       name={pdfFile}
       stale={pdfFile === null && build?.stale === true}
       compiling={busy}
+      {fetching}
+      bind:this={pdfView}
       onclickpoint={pdfFile === null ? jumpToSource : undefined}
+      onwordpoint={pdfFile === null ? jumpToWord : undefined}
+      onpick={pdfFile === null && project ? (pick, purpose) => void pickFromPdf(pick, purpose) : undefined}
       onpages={(n) => (pdfPages = n)}
     />
   {:else if tab === "outline"}
     <Outline
       doc={docText}
       file={currentFile}
+      files={joined ? undefined : projectTexts}
       {cursor}
-      onnavigate={(heading: Heading) => {
+      onnavigate={async (heading: Heading, inFile?: string) => {
+        if (inFile && inFile !== currentFile) await openFile(inFile);
         // The offsets address the raw source, which is the same buffer in both
         // views — so this works identically in rich text.
         editorApi?.revealRange(heading.titleFrom, heading.titleTo);
         showTab("editor");
       }}
-    />
-  {:else if tab === "search"}
-    <Search
-      query={search}
-      results={searchResults}
-      busy={searchBusy}
-      capped={searchCapped}
-      onnavigate={(file, match) => void goToMatch(file, match)}
     />
   {:else if tab === "citations"}
     <Citations
@@ -5375,9 +7448,36 @@ ${entryText}`,
       }}
       onexplain={(key) => void explainCitation(key)}
       onselect={showCitationDetail}
+      {detail}
+      onzotero={(key) =>
+        void ipc.zoteroReveal(ZOTERO_PLUGIN_ID, key).then((found) => {
+          if (!found) showNotice(t("citations-zotero-not-found", { key }));
+        })}
+      oncontext={(key, x, y) => void openCitationMenu(key, x, y)}
     />
-  {:else if tab === "details"}
-    <Details {detail} />
+  {:else if tab === "review"}
+    <Review
+      rows={reviewList.rows}
+      names={reviewList.names}
+      colours={reviewList.colours}
+      {suggesting}
+      canReview={canFormat}
+      ontogglesuggest={toggleSuggesting}
+      oncomment={addComment}
+      onaccept={(item) => decide(item, true)}
+      onreject={(item) => decide(item, false)}
+      onresolve={resolveThread}
+      onreply={replyTo}
+      onall={decideAll}
+      ongo={(item) => {
+        showTab("editor");
+        editorComponent?.goToOffset(item.argFrom);
+      }}
+      agent={agentPart ? agentSnippet : undefined}
+      section={reviewSection}
+      onsection={(next) => (reviewSection = next)}
+      focus={reviewFocus}
+    />
   {:else if tab === "tasks"}
     <Tasks
       hasProject={project !== null}
@@ -5391,6 +7491,7 @@ ${entryText}`,
       oncomplete={(task) => void completeTask(task)}
       onrefresh={() => void loadTasks()}
       onselect={showTaskDetail}
+      {detail}
     />
   {:else if pluginTab(tab)}
     <PluginView view={pluginTab(tab)!} doc={docText} />
@@ -5398,15 +7499,29 @@ ${entryText}`,
     <History
       status={vcs}
       {commits}
+      changes={vcsChanges}
       busy={vcsBusy}
+      person={versionAuthor}
+      {composeRequest}
       onenable={toggleVcs}
       onrestore={restoreVersion}
-      oncommit={() => {
-        askingForMessage = true;
-      }}
+      oncommit={(message, paths) => void recordVersion(message, paths)}
+      onrefresh={() => void refreshVcs()}
+      ondiff={(path) => ipc.vcsDiff(project!.root, path)}
+      onopen={(path) => void openFile(path)}
+      onbeside={openHistoryBeside}
     />
   {/if}
 {/snippet}
+
+{#if citationMenu}
+  <ContextMenu
+    items={citationMenu.items}
+    x={citationMenu.x}
+    y={citationMenu.y}
+    onclose={() => (citationMenu = null)}
+  />
+{/if}
 
 {#if fileMenu}
   <ContextMenu
@@ -5452,10 +7567,14 @@ ${entryText}`,
   <NewProject
     failure={newProjectFailure}
     onbrowse={async () => {
-      const picked = await open({ directory: true, multiple: false });
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        ...(await projectStartFolder()),
+      });
       return typeof picked === "string" ? picked : null;
     }}
-    oncreate={(parent, name, kind) => void createProject(parent, name, kind)}
+    oncreate={(parent, name, kind, numbered) => void createProject(parent, name, kind, numbered)}
     oncancel={() => (makingProject = false)}
   />
 {/if}
@@ -5486,6 +7605,34 @@ ${entryText}`,
   <!-- The window is undecorated, so this row is the title bar. What is on
        it is what you reach for without thinking about which part of the
        application it belongs to; everything else went to the ribbon. -->
+  {#if paperCheckOpen}
+    <PaperCheckPanel
+      formal={fromPapertool("formalities") ? formalRun : null}
+      style={fromPapertool("styles") ? styleRun : null}
+      authors={checkAuthors}
+      against={checkAgainst}
+      onagainst={(value) => {
+        checkAgainst = value;
+        void runStyle();
+      }}
+      onformal={() => void runFormalities()}
+      onstyle={() => void runStyle()}
+      ongo={(hit) => void goToHit(hit)}
+      onclose={() => (paperCheckOpen = false)}
+    />
+  {/if}
+  {#if pluginDetail}
+    <aside class="plugin-detail">
+      <button
+        type="button"
+        class="plugin-detail-close"
+        aria-label={t("window-close")}
+        title={t("window-close")}
+        onclick={() => (pluginDetail = null)}>✕</button
+      >
+      <Details detail={pluginDetail} inline />
+    </aside>
+  {/if}
   <TitleBar
     bind:this={titleBar}
     title={windowTitle}
@@ -5499,7 +7646,11 @@ ${entryText}`,
     onundo={() => showNotice(t("menu-not-implemented"))}
     onredo={() => showNotice(t("menu-not-implemented"))}
     {search}
-    onsearch={(value) => (search = value)}
+    onsearch={(value) => {
+      search = value;
+      searchShown = true;
+      searchAt = -1;
+    }}
     options={searchOptions}
     onoptions={(next) => (searchOptions = next)}
     matches={searchCount}
@@ -5509,6 +7660,9 @@ ${entryText}`,
     onreplacement={(value) => (replacement = value)}
     onreplaceone={replaceOnce}
     onreplaceall={replaceEvery}
+    onenter={nextMatch}
+    results={search && searchShown ? searchResultsSnippet : undefined}
+    onresultsclose={() => (searchShown = false)}
     {projectMenu}
   />
 
@@ -5611,16 +7765,17 @@ ${entryText}`,
     />
   {/if}
 
-  {#if askingForMessage}
+  {#if reviewPrompt}
     <Prompt
-      titleKey="vcs-commit-title"
-      placeholderKey="vcs-commit-placeholder"
-      hintKey="vcs-commit-hint"
+      titleKey={reviewPrompt.titleKey}
+      placeholderKey={reviewPrompt.placeholderKey}
+      initial={reviewPrompt.initial}
       onsubmit={(value) => {
-        askingForMessage = false;
-        // Null is a dismissal; an empty string is "you describe it", which is
-        // why they are distinguished rather than both treated as cancel.
-        if (value !== null) void recordVersion(value);
+        const pending = reviewPrompt;
+        reviewPrompt = null;
+        const text = value?.trim();
+        if (pending && text) pending.onvalue(text);
+        else pending?.oncancel?.();
       }}
     />
   {/if}
@@ -5633,7 +7788,9 @@ ${entryText}`,
     <StatusBar
       compileMessage={failure ??
         (busy
-          ? t("compile-running-note")
+          ? fetching
+            ? t("compile-running-note")
+            : t("compile-running-seconds", { seconds: compileSeconds })
           : result
           ? result.succeeded
             ? t("compile-succeeded", { seconds: (result.elapsedMs / 1000).toFixed(1) })
@@ -5669,6 +7826,31 @@ ${entryText}`,
 </div>
 
 <style>
+  .plugin-detail {
+    position: fixed;
+    inset-block-end: var(--yaz-space-6);
+    inset-inline-end: var(--yaz-space-4);
+    z-index: 30;
+    inline-size: min(24rem, 90vw);
+    max-block-size: 60vh;
+    overflow: auto;
+    background: var(--yaz-bg-primary);
+    border: 1px solid var(--yaz-border);
+    border-radius: var(--yaz-radius-md);
+    box-shadow: var(--yaz-shadow-overlay);
+  }
+
+  .plugin-detail-close {
+    position: absolute;
+    inset-block-start: var(--yaz-space-1);
+    inset-inline-end: var(--yaz-space-1);
+    z-index: 1;
+    border: 0;
+    background: none;
+    color: var(--yaz-text-muted);
+    cursor: pointer;
+  }
+
   .app {
     display: flex;
     flex-direction: column;

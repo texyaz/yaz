@@ -178,3 +178,23 @@ export function sha256(message: Uint8Array): string {
   }
   return Array.from(h, (word) => word.toString(16).padStart(8, "0")).join("");
 }
+
+/**
+ * The people to draw in the title bar: each other person once, and not you.
+ *
+ * Awareness is per page, so a second tab of your own, or a page that has just
+ * reloaded and whose old state has not timed out yet, arrives as a peer with
+ * your identity. Drawn, it is your own initials beside your account control,
+ * which reads as somebody else signed in as you. Two tabs of one colleague are
+ * one person, too; the one whose caret is in a file is kept, so a click still
+ * goes somewhere.
+ */
+export function othersOnce(peers: readonly Peer[], self: string): Peer[] {
+  const byPerson = new Map<string, Peer>();
+  for (const peer of peers) {
+    if (peer.user.id === self) continue;
+    const seen = byPerson.get(peer.user.id);
+    if (!seen || (!seen.file && peer.file)) byPerson.set(peer.user.id, peer);
+  }
+  return [...byPerson.values()];
+}

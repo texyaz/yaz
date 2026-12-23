@@ -69,6 +69,25 @@ struct Endpoints {
     token_endpoint: String,
     userinfo_endpoint: String,
     end_session_endpoint: Option<String>,
+    /// The scopes the provider says it knows; empty when it does not say.
+    #[serde(default)]
+    scopes_supported: Vec<String>,
+}
+
+/// The scopes to ask for: who the person is, plus their groups where the
+/// provider has a `groups` scope.
+///
+/// `--allow` can name a group, and some providers (Authelia, Authentik,
+/// Keycloak with a mapper) put `groups` in the user info only when the client
+/// asks for that scope — without it, a group in `--allow` lets nobody in. It is
+/// asked for only when the discovery document lists it, because others (Google
+/// among them) refuse a scope they do not know rather than ignore it.
+fn scope(supported: &[String]) -> String {
+    let mut scope = "openid profile email".to_owned();
+    if supported.iter().any(|known| known == "groups") {
+        scope.push_str(" groups");
+    }
+    scope
 }
 
 /// A sign-in between leaving for the provider and coming back.
@@ -333,7 +352,7 @@ impl SignIn {
             .append_pair("response_type", "code")
             .append_pair("client_id", &self.settings.client_id)
             .append_pair("redirect_uri", &self.callback())
-            .append_pair("scope", "openid profile email")
+            .append_pair("scope", &scope(&endpoints.scopes_supported))
             .append_pair("state", &state)
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "S256");
@@ -670,6 +689,20 @@ mod tests {
         Session, Settings, SignIn, UserInfo, allowed, base64_url, base64_url_decode, https_picture,
         picture_in_id_token, redirect,
     };
+
+    #[test]
+    fn groups_are_asked_for_only_where_the_provider_has_the_scope() {
+        let known = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            super::scope(&known(&["openid", "profile", "email", "groups"])),
+            "openid profile email groups"
+        );
+        assert_eq!(
+            super::scope(&known(&["openid", "email", "profile"])),
+            "openid profile email"
+        );
+        assert_eq!(super::scope(&[]), "openid profile email");
+    }
 
     fn person(email: &str, user: &str, groups: &[&str]) -> UserInfo {
         UserInfo {

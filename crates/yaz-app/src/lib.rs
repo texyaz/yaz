@@ -16,6 +16,7 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+mod agent_commands;
 mod appearance;
 mod collab_commands;
 mod commands;
@@ -24,6 +25,8 @@ mod mcp;
 mod mcp_commands;
 mod plugin_host;
 mod plugin_updates;
+mod plugin_writing;
+mod transfer;
 mod vcs_commands;
 
 pub use commands::StartupClock;
@@ -82,6 +85,35 @@ pub fn use_remote_zotero<R: tauri::Runtime>(
         .use_remote_zotero(endpoint);
 }
 
+pub use collab_commands::{AGENT_LOGIN_HEADER, AGENT_NAME_HEADER};
+pub use plugin_host::PERSON_ZOTERO_HEADER;
+
+/// Read the Zotero library from zotero.org with this account's key.
+///
+/// Like [`use_remote_zotero`]: called by the program's own start-up, after
+/// [`install`] and before the first command, and not itself a command.
+pub fn use_web_zotero<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    account: yaz_zotero::local_api::WebAccount,
+) {
+    use tauri::Manager as _;
+    app.state::<plugin_host::PluginHost>()
+        .use_web_zotero(account);
+}
+
+/// Hand links to Zotero and to a reader back to the page instead of opening
+/// them on this machine.
+///
+/// For the web server, where this machine is the server: a link opened here
+/// shows Zotero to nobody, while the person's browser opens it in their own
+/// Zotero or a tab. Like [`use_remote_zotero`], call it after [`install`] and
+/// before the first command; it is not itself a command.
+pub fn open_links_in_browser<R: tauri::Runtime>(app: &tauri::App<R>) {
+    use tauri::Manager as _;
+    app.state::<plugin_host::PluginHost>()
+        .open_links_in_browser();
+}
+
 /// Turn on the shared sessions of ADR-0035 for every project this host opens.
 ///
 /// For the web server's `--share`. Call it after [`install`] has built the app
@@ -131,10 +163,13 @@ pub fn install<R: tauri::Runtime>(
             commands::read_file,
             commands::write_file,
             commands::compile_project,
+            commands::compile_is_warm,
+            commands::compile_fetches_first,
             commands::existing_build,
             collab_commands::collab_status,
             collab_commands::collab_flush,
             collab_commands::collab_rescan,
+            collab_commands::collab_agent,
             commands::list_engines,
             commands::get_project_settings,
             commands::set_project_engine,
@@ -170,6 +205,9 @@ pub fn install<R: tauri::Runtime>(
             mcp_commands::mcp_stop,
             mcp_commands::mcp_status,
             mcp_commands::mcp_set_project,
+            mcp_commands::mcp_set_write_allowed,
+            mcp_commands::mcp_write_client_config,
+            mcp_commands::mcp_forget_client_config,
             mcp_commands::mcp_set_plugin_tools,
             mcp_commands::mcp_drop_plugin_tools,
             mcp_commands::mcp_tool_result,
@@ -179,11 +217,26 @@ pub fn install<R: tauri::Runtime>(
             vcs_commands::vcs_disable,
             vcs_commands::vcs_commit,
             vcs_commands::vcs_history,
+            vcs_commands::vcs_changes,
+            vcs_commands::vcs_diff,
             vcs_commands::vcs_restore,
+            vcs_commands::vcs_history_of,
+            vcs_commands::vcs_files_changed,
+            vcs_commands::vcs_file_at,
+            vcs_commands::vcs_restore_file,
             commands::read_project_bytes,
             commands::write_project_bytes,
             commands::read_artefact,
+            transfer::project_archive,
+            transfer::save_bytes_as,
             commands::locate_in_source,
+            commands::locate_in_pdf,
+            agent_commands::agent_notes,
+            agent_commands::agent_note_add,
+            agent_commands::agent_notes_send,
+            agent_commands::agent_notes_delivery,
+            agent_commands::agent_note_set,
+            agent_commands::agent_note_remove,
             commands::report_ready,
             plugin_host::plugin_has_credential,
             plugin_host::plugin_set_credential,
@@ -196,6 +249,12 @@ pub fn install<R: tauri::Runtime>(
             plugin_host::plugin_zotero_refresh_bibliography,
             plugin_host::plugin_zotero_installed,
             plugin_host::plugin_zotero_launch,
+            plugin_host::plugin_zotero_reveal,
+            plugin_host::plugin_zotero_reveal_annotation,
+            plugin_host::plugin_zotero_highlight,
+            plugin_writing::plugin_journal_append,
+            plugin_writing::plugin_journal_read,
+            plugin_writing::plugin_vcs_commit,
             plugin_host::plugin_zotero_search,
             plugin_host::plugin_zotero_annotations,
             plugin_host::plugin_zotero_ensure_in_bibliography,

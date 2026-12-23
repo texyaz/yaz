@@ -30,6 +30,17 @@ use yaz_core::project::Project;
 
 use crate::engine::{CompileEngine, CompileOutput};
 
+/// Whether Tectonic has fetched its support files on this machine: the
+/// format it builds on the first compile is in its cache. Until then a
+/// compile downloads them first, which takes minutes.
+pub fn support_files_fetched() -> bool {
+    PersistentConfig::open(false)
+        .ok()
+        .and_then(|config| config.format_cache_path().ok())
+        .and_then(|path| std::fs::read_dir(path).ok())
+        .is_some_and(|mut entries| entries.next().is_some())
+}
+
 /// Compiles documents with the embedded Tectonic engine.
 #[derive(Debug, Default)]
 pub struct TectonicEngine {
@@ -89,7 +100,23 @@ impl CompileEngine for TectonicEngine {
                 source: std::io::Error::other("could not resolve the Tectonic format cache"),
             })?;
 
-        let mut builder = ProcessingSessionBuilder::default();
+        // A project in numbered folders keeps its own classes, styles and
+        // `.bst` in `60_style`, which TeX does not look in by itself; the
+        // system engine is told through TEXINPUTS, this one by a search path.
+        // Tectonic counts any extra search path as an insecure feature and
+        // drops it under its default stance, so the stance is relaxed for
+        // exactly that and shell-escape is switched off explicitly below.
+        let styles = project.root.join("60_style");
+        let styles = styles.is_dir().then(|| styles.into_std_path_buf());
+        let mut builder = if styles.is_some() {
+            ProcessingSessionBuilder::new_with_security(
+                tectonic_bridge_core::SecuritySettings::new(
+                    tectonic_bridge_core::SecurityStance::MaybeAllowInsecures,
+                ),
+            )
+        } else {
+            ProcessingSessionBuilder::default()
+        };
         builder
             .bundle(bundle)
             .primary_input_path(entry.as_std_path())
@@ -106,7 +133,20 @@ impl CompileEngine for TectonicEngine {
             .keep_logs(true)
             .keep_intermediates(true)
             // SyncTeX is what makes click-to-source work in the PDF pane.
-            .synctex(true);
+            .synctex(true)
+            // The day it is. Tectonic's default is 1 January 1970, for builds
+            // that must come out the same each time; a paper with `\\today`
+            // in its footer said "January 1, 1970". `SOURCE_DATE_EPOCH` still
+            // wins where somebody sets it.
+            .build_date_from_env(false);
+        if let Some(styles) = styles {
+            builder
+                .unstables(tectonic::unstable_opts::UnstableOptions {
+                    extra_search_paths: vec![styles],
+                    ..Default::default()
+                })
+                .shell_escape_disabled();
+        }
 
         let mut session = builder
             .create(&mut status)

@@ -478,8 +478,11 @@
                           checked={field.value}
                           onchange={(event) =>
                             field.onchange((event.currentTarget as HTMLInputElement).checked)}
+                          aria-label={t(field.labelKey)}
                         />
-                        {t(field.labelKey)}
+                        <!-- Named once, by the label beside it. The same words
+                             again next to the box read as two settings. -->
+                        <span class="state">{t(field.value ? "settings-on" : "settings-off")}</span>
                       </label>
                       {#if field.helpKey}
                         <p class="help">{t(field.helpKey)}</p>

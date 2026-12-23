@@ -52,3 +52,9 @@ useful than a tidy directory.
 | [0034 — A web address can name the project to open](/adr/0034-a-web-address-can-name-the-project) | Proposed |
 | [0035 — Whoever owns the folder hosts the session](/adr/0035-whoever-owns-the-folder-hosts-the-session) | Proposed |
 | [0036 — One address serves several walled spaces](/adr/0036-one-address-serves-several-walled-spaces) | Proposed |
+| [0037 — AI-written sentences carry their evidence, and only a human proofs them](/adr/0037-white-box-ai-writing) | Proposed |
+| [0038 — An AI agent connects through MCP, and writes only marked text](/adr/0038-an-agent-writes-only-marked-text) | Proposed |
+| [0039 — Proofing AI writing happens in a tab, and what the author changes is remembered](/adr/0039-proofing-ai-writing-and-learning-from-it) | Proposed |
+| [0040 — A review lives in the source, as the `changes` package writes it](/adr/0040-a-review-lives-in-the-source) | Proposed |
+| [0041 — The web server carries files both ways, and events to one page](/adr/0041-the-web-server-carries-files-and-events) | Proposed |
+| [0042 — Notes for the agent live beside the paper, and the agent answers with suggestions](/adr/0042-notes-for-the-agent-beside-the-paper) | Proposed |
